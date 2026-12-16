@@ -41,7 +41,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { createLogger } from '../utils/debug.ts';
-import { resolveOrchaScript } from './observer-runtime.ts';
+import { resolveObserverSpawnEnv, resolveOrchaScript } from './observer-runtime.ts';
 import { requestEmbeddingIndex } from './embed-client.ts';
 
 const log = createLogger('observation-trigger');
@@ -156,7 +156,7 @@ function readWatermarkLastId(sessionDir: string): string | null {
  * Spawn the observer script for a session in a detached child process.
  * Returns once the process is started — does NOT wait for completion.
  */
-function spawnObserver(sessionDir: string, sessionId: string): void {
+function spawnObserver(sessionDir: string, sessionId: string, authEnv: Record<string, string> = {}): void {
   const appRoot = process.env.CRAFT_APP_ROOT;
   if (!appRoot) {
     log.debug('CRAFT_APP_ROOT not set — cannot spawn observer');
@@ -176,6 +176,8 @@ function spawnObserver(sessionDir: string, sessionId: string): void {
     env: {
       ...process.env,
       CRAFT_WORKSPACE_ROOT: process.env.CRAFT_WORKSPACE_ROOT ?? '',
+      // ORCHA §6: LLM auth from the host's provider (no longer in process.env since v0.16)
+      ...authEnv,
       ...inv.env,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -271,7 +273,7 @@ export function maybeTriggerObserver(
   throttle.set(sessionId, state);
 
   log.debug(`Token-trigger fires for ${sessionId}: ${tokens} tokens since watermark`);
-  spawnObserver(sessionDir, sessionId);
+  void resolveObserverSpawnEnv().then((authEnv) => spawnObserver(sessionDir, sessionId, authEnv));
 
   return { triggered: true, reason: `threshold reached (${tokens} ≥ ${config.thresholdTokens})`, tokensSinceWatermark: tokens };
 }

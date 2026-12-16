@@ -113,3 +113,40 @@ export function validateOrchaScriptRuntime(appRoot: string): OrchaScriptRuntimeR
   }
   return { ok: missing.length === 0, mode, missing };
 }
+
+// ---------------------------------------------------------------------------
+// Auth env for the memory scripts (ORCHA §6)
+// ---------------------------------------------------------------------------
+
+/**
+ * Resolves the LLM auth env (`CLAUDE_CODE_OAUTH_TOKEN` / `ANTHROPIC_API_KEY`) the
+ * Observer/Reflector/Auto-anchor scripts need. Up to upstream v0.15.x the
+ * ClaudeAgent wrote the session's auth into the global `process.env`, which the
+ * token-triggers simply inherited; since v0.16 auth is per connection and never
+ * lands in `process.env`, so the host (Electron main) registers a provider that
+ * fetches a fresh token from the credential store.
+ */
+export type ObserverAuthEnvProvider = () => Promise<Record<string, string>>;
+
+let observerAuthEnvProvider: ObserverAuthEnvProvider | null = null;
+
+export function setObserverAuthEnvProvider(provider: ObserverAuthEnvProvider | null): void {
+  observerAuthEnvProvider = provider;
+}
+
+/**
+ * Env overrides for a memory-script spawn: the caller's explicit `override` if
+ * given, else the registered provider's result, else `{}` (the script then
+ * inherits `process.env` only). Never throws.
+ */
+export async function resolveObserverSpawnEnv(
+  override?: Record<string, string>,
+): Promise<Record<string, string>> {
+  if (override) return override;
+  if (!observerAuthEnvProvider) return {};
+  try {
+    return await observerAuthEnvProvider();
+  } catch {
+    return {};
+  }
+}

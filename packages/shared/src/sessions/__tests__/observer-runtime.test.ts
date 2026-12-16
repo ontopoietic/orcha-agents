@@ -4,7 +4,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   ORCHA_SCRIPT_BASES,
+  resolveObserverSpawnEnv,
   resolveOrchaScript,
+  setObserverAuthEnvProvider,
   validateOrchaScriptRuntime,
 } from '../observer-runtime.ts';
 
@@ -74,5 +76,31 @@ describe('resolveOrchaScript', () => {
 
   it('returns null when the script exists in neither location', () => {
     expect(resolveOrchaScript(appRoot, 'orcha-observe', [])).toBeNull();
+  });
+});
+
+// ORCHA §6: auth env for token-triggered memory-script spawns (upstream v0.16 no
+// longer puts Claude auth in process.env).
+describe('resolveObserverSpawnEnv', () => {
+  afterEach(() => setObserverAuthEnvProvider(null));
+
+  it('returns {} without a provider', async () => {
+    setObserverAuthEnvProvider(null);
+    expect(await resolveObserverSpawnEnv()).toEqual({});
+  });
+
+  it('uses the registered provider', async () => {
+    setObserverAuthEnvProvider(async () => ({ CLAUDE_CODE_OAUTH_TOKEN: 'tok' }));
+    expect(await resolveObserverSpawnEnv()).toEqual({ CLAUDE_CODE_OAUTH_TOKEN: 'tok' });
+  });
+
+  it("prefers the caller's explicit override over the provider", async () => {
+    setObserverAuthEnvProvider(async () => ({ CLAUDE_CODE_OAUTH_TOKEN: 'tok' }));
+    expect(await resolveObserverSpawnEnv({ ANTHROPIC_API_KEY: 'key' })).toEqual({ ANTHROPIC_API_KEY: 'key' });
+  });
+
+  it('never throws when the provider fails', async () => {
+    setObserverAuthEnvProvider(async () => { throw new Error('keychain locked'); });
+    expect(await resolveObserverSpawnEnv()).toEqual({});
   });
 });

@@ -33,7 +33,7 @@ import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { createLogger } from '../utils/debug.ts';
 import { parseAnchoredBullets } from './mastra-om/parse-anchored-bullets.ts';
-import { resolveOrchaScript } from './observer-runtime.ts';
+import { resolveObserverSpawnEnv, resolveOrchaScript } from './observer-runtime.ts';
 import { requestEmbeddingIndex } from './embed-client.ts';
 
 const log = createLogger('reflection-trigger');
@@ -231,7 +231,7 @@ export function maybeTriggerReflector(
     ? `count ${count} ≥ ${config.thresholdObservations}`
     : `tokens ${tokens} ≥ ${config.thresholdTokens}`;
   log.debug(`Reflector trigger fires for ${sessionId}: ${trigger}`);
-  spawnReflector(sessionDir, sessionId, opts?.envOverride);
+  void resolveObserverSpawnEnv(opts?.envOverride).then((env) => spawnReflector(sessionDir, sessionId, env));
 
   return { triggered: true, reason: `threshold reached (${trigger})`, observationTokens: tokens, observationCount: count };
 }

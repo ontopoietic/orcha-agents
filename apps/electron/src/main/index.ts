@@ -93,7 +93,7 @@ import { runIsolationMigration } from '@craft-agent/shared/config/isolation-migr
 import { initializeDocs } from '@craft-agent/shared/docs'
 import { initializeReleaseNotes } from '@craft-agent/shared/release-notes'
 import { ensureDefaultPermissions } from '@craft-agent/shared/agent/permissions-config'
-import { validateOrchaScriptRuntime } from '@craft-agent/shared/sessions/observer-runtime'
+import { setObserverAuthEnvProvider, validateOrchaScriptRuntime } from '@craft-agent/shared/sessions/observer-runtime'
 import { getEmbedClient, shutdownEmbedClient } from '@craft-agent/shared/sessions/embed-client'
 import { ensureToolIcons, ensurePresetThemes } from '@craft-agent/shared/config'
 import { setBundledAssetsRoot } from '@craft-agent/shared/utils'
@@ -228,6 +228,13 @@ if (isDebugMode) {
   } else if (isDebugMode) {
     mainLog.info('Memory-script runtime validated', { mode: report.mode })
   }
+  // ORCHA §6: since upstream v0.16 the Claude auth no longer lands in process.env, so the
+  // token-triggered Observer/Reflector spawns (prompt-builder) get their LLM
+  // auth from the same self-refreshing resolver the manual "Run now" paths use.
+  setObserverAuthEnvProvider(async () => {
+    const { resolveObserverAuthEnv } = require('./observation-watcher') as typeof import('./observation-watcher')
+    return resolveObserverAuthEnv()
+  })
 }
 
 // Semantic-recall backlog: once startup has settled, let the embed worker

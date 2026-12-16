@@ -36,7 +36,7 @@ const obsLog = log.scope('observation-watcher')
  *   3. Look up Anthropic OAuth connection → fetch token
  *   4. Empty object → script falls back to pattern matching with a warning
  */
-async function resolveObserverAuthEnv(): Promise<Record<string, string>> {
+export async function resolveObserverAuthEnv(): Promise<Record<string, string>> {
   // Prefer a freshly-validated token over whatever sits in process.env.
   // Reason: ClaudeAgent sets CLAUDE_CODE_OAUTH_TOKEN once per session start
   // (with refresh), but it never re-validates between invocations. When the
