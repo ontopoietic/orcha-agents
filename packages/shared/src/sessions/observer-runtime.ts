@@ -120,7 +120,7 @@ export function validateOrchaScriptRuntime(appRoot: string): OrchaScriptRuntimeR
 
 /**
  * Resolves the LLM auth env (`CLAUDE_CODE_OAUTH_TOKEN` / `ANTHROPIC_API_KEY`) the
- * Observer/Reflector/Auto-anchor scripts need. Up to upstream v0.15.x the
+ * Observer/Reflector scripts need. Up to upstream v0.15.x the
  * ClaudeAgent wrote the session's auth into the global `process.env`, which the
  * token-triggers simply inherited; since v0.16 auth is per connection and never
  * lands in `process.env`, so the host (Electron main) registers a provider that
