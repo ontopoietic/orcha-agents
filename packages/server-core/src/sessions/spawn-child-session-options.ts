@@ -27,11 +27,17 @@ export function isNestedSpawn(request: Pick<OrchaSpawnRequest, 'standalone'>): b
  * parent on completion (bg-child-routing-03); a standalone one drops the parent
  * link. Callers must also skip the background-child registration for standalone.
  */
-export function orchaSpawnOverrides(request: OrchaSpawnRequest): Partial<CreateSessionOptions> {
+export function orchaSpawnOverrides(
+  request: OrchaSpawnRequest & { projectId?: string },
+  parent: { projectId?: string } = {},
+): Partial<CreateSessionOptions> {
   return {
     ...(isNestedSpawn(request)
       ? { notifyParentOnComplete: true }
-      : { parentSessionId: undefined, notifyParentOnComplete: false }),
+      // Upstream (v0.16) passes projectId only when the request names one and lets
+      // createSession inherit the parent's project via parentSessionId — which a
+      // standalone spawn drops, so it carries the project explicitly.
+      : { parentSessionId: undefined, notifyParentOnComplete: false, projectId: request.projectId ?? parent.projectId }),
     hidden: request.hidden ?? false,
   };
 }

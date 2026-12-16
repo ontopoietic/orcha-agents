@@ -8,6 +8,8 @@ export interface HandleErrorMessageActionOptions {
   sessionId?: string
   onOpenUrl?: (url: string) => void
   onOpenSettings?: () => void
+  /** Sign in again: the connections and their sign-in live in Settings → AI. */
+  onReauthenticate?: () => void
   onRetryFocus?: (detail?: { sessionId?: string }) => void
   onRetry?: () => void
   /** Fork (connection failover): move the session to another connection and continue. */
@@ -32,6 +34,7 @@ export function handleErrorMessageAction(
     sessionId,
     onOpenUrl,
     onOpenSettings = () => navigate(routes.view.settings()),
+    onReauthenticate = () => navigate(routes.view.settings('ai')),
     onRetryFocus = dispatchFocusInputEvent,
     onRetry,
     onSwitchConnection = switchSessionConnection,
@@ -51,6 +54,11 @@ export function handleErrorMessageAction(
 
   if (action.action === 'settings') {
     onOpenSettings()
+    return
+  }
+
+  if (action.action === 'reauth') {
+    onReauthenticate()
     return
   }
 

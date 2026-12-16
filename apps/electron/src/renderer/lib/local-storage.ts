@@ -24,6 +24,7 @@ export const KEYS = {
   collapsedSessionGroups: 'collapsed-session-groups', // Collapsed group keys in session list
   showHiddenSessions: 'show-hidden-sessions', // Escape hatch: reveal sessions with meta.hidden in the list
   collapsedSessionFamilies: 'collapsed-session-families', // Sessions whose sub-sessions are hidden (workspace-scoped via suffix)
+  collapsedPageGroups: 'collapsed-page-groups', // Collapsed groups in the Pages library (workspace-scoped via suffix)
 
   // Focus mode
   focusModeEnabled: 'focus-mode-enabled',
@@ -62,6 +63,9 @@ export const KEYS = {
   // Workspace navigation state (workspace-scoped via suffix = workspaceSlug)
   // Stores the full URL search string so switching back restores panels/focus/sidebar
   workspaceUrl: 'workspace-url',
+
+  // Crafty: the model menu's last pick (connection, model, thinking level) for the next question
+  craftyModelChoice: 'crafty-model-choice',
 } as const
 
 export type StorageKey = typeof KEYS[keyof typeof KEYS]

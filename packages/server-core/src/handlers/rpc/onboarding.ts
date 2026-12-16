@@ -5,8 +5,7 @@
  */
 import { getAuthState, getSetupNeeds } from '@craft-agent/shared/auth'
 import { getCredentialManager } from '@craft-agent/shared/credentials'
-import { getDefaultLlmConnection } from '@craft-agent/shared/config'
-import { isSetupDeferred, setSetupDeferred } from '@craft-agent/shared/config'
+import { getDefaultLlmConnection, isSetupDeferred, setSetupDeferred } from '@craft-agent/shared/config'
 import { prepareClaudeOAuth, exchangeClaudeCode, hasValidOAuthState, clearOAuthState, prepareMcpOAuth } from '@craft-agent/shared/auth'
 import { validateMcpConnection } from '@craft-agent/shared/mcp'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
@@ -135,9 +134,10 @@ export function registerOnboardingHandlers(server: RpcServer, deps: HandlerDeps)
         expiresAt: tokens.expiresAt,
       })
 
-      // Also save to legacy key for validation compatibility — only for the default connection:
-      // the legacy slot mirrors it, and another account must not overwrite it (Fork §15)
-      if (!getDefaultLlmConnection() || getDefaultLlmConnection() === connectionSlug) {
+      // The legacy global slot is the default connection's fallback
+      // (auth/state.ts readClaudeOAuthCredentials), so keep it in sync for that
+      // connection only: another account there would reach the default connection.
+      if (getDefaultLlmConnection() === connectionSlug) {
         await manager.setClaudeOAuthCredentials({
           accessToken: tokens.accessToken,
           refreshToken: tokens.refreshToken,

@@ -173,6 +173,12 @@ export interface CreateSessionOptions {
   branchFromSessionId?: string
   /** Bind the new session to a workspace project (inherits project's workingDirectory). */
   projectId?: string
+  /**
+   * The child keeps its own project when its parent moves (the session's `projectOverride`).
+   * Only for a child chosen to be in another project than its parent, e.g. a `spawn_session`
+   * that names one; a child without it follows its parent's project.
+   */
+  projectOverride?: boolean
   /** Mark the new session as a subtask of this parent session (undefined = top-level task). */
   parentSessionId?: string
   /**
@@ -464,6 +470,8 @@ export type SessionEvent =
   | { type: 'async_operation'; sessionId: string; isOngoing: boolean }
   | { type: 'working_directory_changed'; sessionId: string; workingDirectory: string }
   | { type: 'permission_request'; sessionId: string; request: PermissionRequest }
+  // A permission prompt was answered (from any window, the WebUI or a chat binding): drop it everywhere.
+  | { type: 'permission_resolved'; sessionId: string; requestId: string; allowed: boolean }
   | { type: 'credential_request'; sessionId: string; request: CredentialRequest }
   | { type: 'permission_mode_changed'; sessionId: string; permissionMode: PermissionMode; previousPermissionMode?: PermissionMode; transitionDisplay?: string; modeVersion?: number; changedAt?: string; changedBy?: PermissionModeState['changedBy'] }
   | { type: 'plan_submitted'; sessionId: string; message: Message }
@@ -540,7 +548,15 @@ export type SessionCommand =
   | { type: 'updateWorkingDirectory'; dir: string }
   | { type: 'setSources'; sourceSlugs: string[] }
   | { type: 'setLabels'; labels: string[] }
-  | { type: 'setProjectId'; projectId: string | null }
+  /**
+   * Move the session and `additionalSessionIds` (same workspace, at most
+   * MAX_PROJECT_MOVE_SESSIONS in all) to a project, `null` = no project; the chats nested under
+   * them follow unless one keeps its own project. Returns a `ProjectMoveResult`; an older server
+   * returns nothing and moves only the session itself.
+   */
+  | { type: 'setProjectId'; projectId: string | null; additionalSessionIds?: string[] }
+  /** Put chats back as a `ProjectMoveResult` found them (Undo): exactly these, nothing follows. Returns a `ProjectMoveResult`. */
+  | { type: 'restoreProjectIds'; sessions: SessionProjectState[] }
   | { type: 'setKanbanColumn'; column: string | null }
   | { type: 'showInFinder' }
   | { type: 'copyPath' }
@@ -548,7 +564,7 @@ export type SessionCommand =
   | { type: 'updateShare' }
   | { type: 'revokeShare' }
   | { type: 'refreshTitle' }
-  | { type: 'setConnection'; connectionSlug: string }
+  | { type: 'setConnection'; connectionSlug: string; switchAccount?: boolean }
   // Fork (connection failover): move a started session to another account and continue
   | { type: 'failoverConnection'; connectionSlug: string }
   | { type: 'setPendingPlanExecution'; planPath: string; draftInputSnapshot?: string }
@@ -558,6 +574,28 @@ export type SessionCommand =
   | { type: 'addAnnotation'; messageId: string; annotation: AnnotationV1 }
   | { type: 'removeAnnotation'; messageId: string; annotationId: string }
   | { type: 'updateAnnotation'; messageId: string; annotationId: string; patch: Partial<AnnotationV1> }
+
+/** Most chats one `setProjectId` or `restoreProjectIds` command names; clients split a bigger selection. */
+export const MAX_PROJECT_MOVE_SESSIONS = 500
+
+/** A chat's project binding: `projectOverride` = it keeps that project when its parent moves. */
+export interface SessionProjectState {
+  id: string
+  projectId: string | null
+  projectOverride: boolean
+}
+
+/** A chat a project move changed, with its binding before the move (what Undo restores). */
+export interface ProjectMoveEntry {
+  id: string
+  previousProjectId: string | null
+  previousOverride: boolean
+}
+
+/** What `setProjectId` and `restoreProjectIds` changed: only chats whose binding differs afterwards. */
+export interface ProjectMoveResult {
+  moved: ProjectMoveEntry[]
+}
 
 export interface NewChatActionParams {
   input?: string
@@ -709,6 +747,12 @@ export interface TestLlmConnectionParams {
 export interface TestLlmConnectionResult {
   success: boolean
   error?: string
+  /**
+   * Set when the test passed on another model than the provider default it started with
+   * (no model was given and the key can't use the default). The setup saves it as the
+   * connection's default model.
+   */
+  model?: string
 }
 
 // ---------------------------------------------------------------------------
@@ -877,6 +921,8 @@ export interface TestAutomationPayload {
   labels?: string[]
   /** Forwarded from the matcher; routes test-run sessions into a Telegram topic when paired. */
   telegramTopic?: string
+  /** Forwarded from the matcher; test-run sessions join the automation's project. */
+  projectId?: string
 }
 
 export type TestAutomationActionResult =

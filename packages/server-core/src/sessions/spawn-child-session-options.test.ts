@@ -15,7 +15,7 @@ const parent: SpawnParent = {
 }
 
 function build(request: { standalone?: boolean; hidden?: boolean } = {}) {
-  return { ...spawnedSessionOptions({}, parent), ...orchaSpawnOverrides(request) }
+  return { ...spawnedSessionOptions({}, parent), ...orchaSpawnOverrides(request, parent) }
 }
 
 describe('orchaSpawnOverrides', () => {

@@ -106,6 +106,10 @@ export interface SpawnSessionRequest {
   workingDirectory?: string;
   /** Workspace project id to bind the spawned session to */
   projectId?: string;
+  /** Overrides the inherited Coding mode */
+  codingMode?: boolean;
+  /** Existing git worktree to work in; implies Coding mode */
+  worktreePath?: string;
   /** Keep the spawned session out of the session list/board; still reachable via its pill or a direct link. Default: false. */
   hidden?: boolean;
   /** ORCHA §session-nesting: independent top-level session (no parent link / pill / background_result). Default: false. */
@@ -119,6 +123,8 @@ export interface SpawnSessionResult {
   status: 'started';
   connection?: string;
   model?: string;
+  workingDirectory?: string;
+  codingMode?: boolean;
 }
 
 export interface SpawnSessionHelpResult {
@@ -1190,6 +1196,10 @@ ${formattedMessages}
         ? expandPath(input.workingDirectory)
         : undefined,
       projectId: input.projectId as string | undefined,
+      codingMode: typeof input.codingMode === 'boolean' ? input.codingMode : undefined,
+      worktreePath: typeof input.worktreePath === 'string' && input.worktreePath
+        ? expandPath(input.worktreePath)
+        : undefined,
       hidden: input.hidden as boolean | undefined,
       standalone: input.standalone === true ? true : undefined,
       attachments: input.attachments as SpawnSessionRequest['attachments'],
