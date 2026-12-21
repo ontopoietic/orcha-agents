@@ -117,6 +117,7 @@ export function createWebApi(options: WebApiOptions): {
     getRuntimeEnvironment: () => 'web',
     getSystemWarnings: () => Promise.resolve({ vcredistMissing: false }),
     getWindowVibrancy: () => null, // browsers paint an opaque canvas
+    isServerSettingsAvailable: () => false, // the page configures the desktop app's embedded server
     isDebugMode: () => Promise.resolve(import.meta.env.DEV),
 
     // Theme

@@ -13,7 +13,6 @@
  */
 
 import { RPC_CHANNELS } from './types'
-import { FEATURE_FLAGS } from '@craft-agent/shared/feature-flags'
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Types
@@ -393,11 +392,21 @@ const SETTINGS_ICONS: Record<SettingsSubpage, string> = {
 }
 
 /**
+ * The Server page configures the embedded server of this app. The preload knows whether there is
+ * one (not in client-only mode, nor in the Web UI) and whether
+ * CRAFT_FEATURE_EMBEDDED_SERVER=0 turns the page off; the renderer can't read the environment.
+ */
+function isServerPageAvailable(): boolean {
+  if (typeof window === 'undefined') return false
+  return window.electronAPI?.isServerSettingsAvailable?.() ?? false
+}
+
+/**
  * All settings pages - derived from settings-registry (single source of truth)
  * Order is determined by SETTINGS_PAGES in settings-registry.ts
  */
 export const SETTINGS_ITEMS: SettingsMenuItem[] = SETTINGS_PAGES
-  .filter(page => page.id !== 'server' || FEATURE_FLAGS.embeddedServer)
+  .filter(page => page.id !== 'server' || isServerPageAvailable())
   .map(page => ({
     id: page.id,
     labelKey: page.labelKey,

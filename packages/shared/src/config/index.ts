@@ -15,3 +15,4 @@ export {
   createConfigWatcher,
   type ConfigWatcherCallbacks,
 } from './watcher.ts';
+export { isLoopbackHost, resolveServerBinding, serverNeedsRestart } from './server-config.ts';

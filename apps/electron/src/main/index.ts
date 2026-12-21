@@ -652,7 +652,7 @@ app.whenReady().then(async () => {
       const resolveClientId = (wcId: number) => clientMap.get(wcId)
 
       // Read embedded server config (Server settings page)
-      const { getServerConfig } = await import('@craft-agent/shared/config')
+      const { getServerConfig, isLoopbackHost, resolveServerBinding, serverNeedsRestart } = await import('@craft-agent/shared/config')
       const embeddedServerConfig = getServerConfig()
       const serverModeEnabled = embeddedServerConfig.enabled && !isClientOnly
 
@@ -660,15 +660,18 @@ app.whenReady().then(async () => {
       const serverToken = serverModeEnabled && embeddedServerConfig.token
         ? embeddedServerConfig.token
         : randomUUID()
-      const rpcHost = process.env.CRAFT_RPC_HOST
-        ?? (serverModeEnabled ? '0.0.0.0' : '127.0.0.1')
+      const binding = resolveServerBinding(
+        { ...embeddedServerConfig, enabled: serverModeEnabled },
+        process.env.CRAFT_RPC_HOST,
+      )
+      const rpcHost = binding.host
       const rpcPort = process.env.CRAFT_RPC_PORT
         ? parseInt(process.env.CRAFT_RPC_PORT, 10)
         : (serverModeEnabled ? embeddedServerConfig.port : 0)
 
       // Load TLS certificates if configured
       let tls: import('@craft-agent/server-core/transport').WsRpcTlsOptions | undefined
-      if (serverModeEnabled && embeddedServerConfig.tlsCertPath && embeddedServerConfig.tlsKeyPath) {
+      if (binding.tls && embeddedServerConfig.tlsCertPath && embeddedServerConfig.tlsKeyPath) {
         try {
           tls = {
             cert: readFileSync(embeddedServerConfig.tlsCertPath),
@@ -1098,11 +1101,12 @@ app.whenReady().then(async () => {
         if (cfg.port < 1024 || cfg.port > 65535) {
           throw new Error(`Port must be between 1024 and 65535, got ${cfg.port}`)
         }
-        // Validate cert/key files exist if provided
-        if (cfg.tlsCertPath && !existsSync(cfg.tlsCertPath)) {
+        // Validate cert/key files exist if provided (unused and hidden in the UI on loopback)
+        const usesTls = cfg.bindScope !== 'loopback'
+        if (usesTls && cfg.tlsCertPath && !existsSync(cfg.tlsCertPath)) {
           throw new Error(`Certificate file not found: ${cfg.tlsCertPath}`)
         }
-        if (cfg.tlsKeyPath && !existsSync(cfg.tlsKeyPath)) {
+        if (usesTls && cfg.tlsKeyPath && !existsSync(cfg.tlsKeyPath)) {
           throw new Error(`Private key file not found: ${cfg.tlsKeyPath}`)
         }
         setConfig(cfg)
@@ -1129,15 +1133,7 @@ app.whenReady().then(async () => {
           }
         }
 
-        // Only compare port/tls/token when at least one side has server mode enabled.
-        // When both are disabled, the running port is random — comparing it to the
-        // saved default (9100) would always produce a false "restart required" banner.
-        const needsRestart = saved.enabled !== runningServerState.enabled
-          || ((saved.enabled || runningServerState.enabled) && (
-            saved.port !== runningServerState.port
-            || (!!saved.tlsCertPath) !== runningServerState.tls
-            || (saved.token ?? '') !== runningServerState.token
-          ))
+        const needsRestart = serverNeedsRestart(saved, runningServerState, process.env.CRAFT_RPC_HOST)
 
         return {
           running: true,
@@ -1155,7 +1151,7 @@ app.whenReady().then(async () => {
       // Mirrors the hard guard in packages/server/src/index.ts but warns instead of blocking,
       // since the user explicitly enabled server mode via UI (may be on a trusted LAN).
       const isInsecureBind = serverModeEnabled && !tls
-        && !['127.0.0.1', 'localhost', '::1'].includes(rpcHost)
+        && !isLoopbackHost(rpcHost)
       if (isInsecureBind) {
         mainLog.warn(
           '[server-mode] WARNING: Listening on a network address without TLS. ' +

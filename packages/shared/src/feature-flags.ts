@@ -51,12 +51,14 @@ export function isCraftAgentsCliEnabled(): boolean {
 /**
  * Runtime-evaluated check for embedded server settings page.
  *
- * Defaults to disabled. Override with CRAFT_FEATURE_EMBEDDED_SERVER=1|0.
+ * ORCHA fork: defaults to ENABLED (upstream: disabled). Turn off with
+ * CRAFT_FEATURE_EMBEDDED_SERVER=0. The renderer has no process.env and learns
+ * the value from the preload (`electronAPI.isServerSettingsAvailable`).
  */
 export function isEmbeddedServerEnabled(): boolean {
   const override = parseBooleanEnv(getEnv('CRAFT_FEATURE_EMBEDDED_SERVER'));
   if (override !== undefined) return override;
-  return false;
+  return true;
 }
 
 /**
@@ -105,7 +107,8 @@ export const FEATURE_FLAGS = {
   /**
    * Enable embedded server settings page.
    *
-   * Defaults to disabled. Override with CRAFT_FEATURE_EMBEDDED_SERVER=1|0.
+   * ORCHA fork: defaults to ENABLED (upstream: disabled). Turn off with
+   * CRAFT_FEATURE_EMBEDDED_SERVER=0.
    */
   get embeddedServer(): boolean {
     return isEmbeddedServerEnabled();

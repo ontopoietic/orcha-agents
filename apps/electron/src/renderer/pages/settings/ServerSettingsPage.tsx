@@ -1,8 +1,8 @@
 /**
  * ServerSettingsPage
  *
- * Configure the Electron app to act as a remote server,
- * accessible from other machines on the network.
+ * Configure the app's embedded server: a fixed port and token for
+ * programs on this machine only, or for other machines on the network.
  */
 
 import { useState, useEffect, useCallback } from 'react'
@@ -12,7 +12,7 @@ import { toast } from 'sonner'
 import { Button, IconButton } from '@/components/ui/button'
 import { Spinner } from '@craft-agent/ui'
 import type { DetailsPageMeta } from '@/lib/navigation-registry'
-import type { ServerConfig, ServerStatus } from '@craft-agent/shared/config/server-config'
+import type { ServerBindScope, ServerConfig, ServerStatus } from '@craft-agent/shared/config/server-config'
 
 import {
   SettingsPage,
@@ -20,6 +20,7 @@ import {
   SettingsCard,
   SettingsCardFooter,
   SettingsRow,
+  SettingsSegmentedControl,
   SettingsToggle,
   SettingsInputRow,
 } from '@/components/settings'
@@ -31,6 +32,7 @@ export const meta: DetailsPageMeta = {
 
 interface ServerFormState {
   enabled: boolean
+  bindScope: ServerBindScope
   port: string
   tlsCertPath: string
   tlsKeyPath: string
@@ -40,6 +42,7 @@ interface ServerFormState {
 function configToForm(config: ServerConfig): ServerFormState {
   return {
     enabled: config.enabled,
+    bindScope: config.bindScope,
     port: String(config.port),
     tlsCertPath: config.tlsCertPath ?? '',
     tlsKeyPath: config.tlsKeyPath ?? '',
@@ -50,6 +53,7 @@ function configToForm(config: ServerConfig): ServerFormState {
 function formToConfig(form: ServerFormState): ServerConfig {
   return {
     enabled: form.enabled,
+    bindScope: form.bindScope,
     port: parseInt(form.port, 10) || 9100,
     tlsCertPath: form.tlsCertPath.trim() || undefined,
     tlsKeyPath: form.tlsKeyPath.trim() || undefined,
@@ -62,6 +66,7 @@ export default function ServerSettingsPage() {
 
   const [form, setForm] = useState<ServerFormState>({
     enabled: false,
+    bindScope: 'loopback',
     port: '9100',
     tlsCertPath: '',
     tlsKeyPath: '',
@@ -104,11 +109,11 @@ export default function ServerSettingsPage() {
       setError(t('settings.server.portValidation'))
       return
     }
-    if (form.tlsCertPath && !form.tlsKeyPath) {
+    if (form.bindScope === 'network' && form.tlsCertPath && !form.tlsKeyPath) {
       setError(t('settings.server.privateKeyRequired'))
       return
     }
-    if (form.tlsKeyPath && !form.tlsCertPath) {
+    if (form.bindScope === 'network' && form.tlsKeyPath && !form.tlsCertPath) {
       setError(t('settings.server.certificateRequired'))
       return
     }
@@ -116,9 +121,8 @@ export default function ServerSettingsPage() {
     setIsSaving(true)
     try {
       await window.electronAPI.setServerConfig(formToConfig(form))
-      setSavedForm(form)
-      const newStatus = await window.electronAPI.getServerStatus()
-      setStatus(newStatus)
+      // Read back what was stored: the first enable generates the token
+      await loadSettings()
       toast.success(t('settings.server.saved'))
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
@@ -164,6 +168,7 @@ export default function ServerSettingsPage() {
   const hasTls = !!(form.tlsCertPath && form.tlsKeyPath)
   const needsRestart = status?.needsRestart ?? false
   const showServerDetails = form.enabled || savedForm.enabled
+  const isNetwork = form.bindScope === 'network'
 
   return (
     <SettingsPage title={t("settings.server.title")} description={t("settings.server.description")}>
@@ -173,10 +178,28 @@ export default function ServerSettingsPage() {
         <SettingsCard>
           <SettingsToggle
             label={t("settings.server.enableServerMode")}
-            description={t("settings.server.allowRemoteConnections")}
+            description={t("settings.server.serverModeDescription")}
             checked={form.enabled}
             onCheckedChange={(enabled) => setForm(f => ({ ...f, enabled }))}
           />
+          {showServerDetails && (
+            <SettingsRow
+              label={t("settings.server.bindScope")}
+              description={isNetwork
+                ? t("settings.server.bindScopeNetworkDescription")
+                : t("settings.server.bindScopeLoopbackDescription")}
+            >
+              <SettingsSegmentedControl<ServerBindScope>
+                value={form.bindScope}
+                onValueChange={(bindScope) => setForm(f => ({ ...f, bindScope }))}
+                options={[
+                  { value: 'loopback', label: t("settings.server.bindScopeLoopback") },
+                  { value: 'network', label: t("settings.server.bindScopeNetwork") },
+                ]}
+                aria-label={t("settings.server.bindScope")}
+              />
+            </SettingsRow>
+          )}
         </SettingsCard>
 
         {needsRestart && (
@@ -244,30 +267,34 @@ export default function ServerSettingsPage() {
               </>
             )}
 
-            <SettingsRow label={t("settings.server.certificate")}>
-              <div className="flex items-center gap-2">
-                <span className="max-w-[200px] truncate text-label-sm text-tertiary">
-                  {form.tlsCertPath || 'Not configured'}
-                </span>
-                <Button variant="secondary" size="sm" onClick={handleBrowseCert}>
-                  {t("common.browse")}
-                </Button>
-              </div>
-            </SettingsRow>
+            {isNetwork && (
+              <>
+                <SettingsRow label={t("settings.server.certificate")}>
+                  <div className="flex items-center gap-2">
+                    <span className="max-w-[200px] truncate text-label-sm text-tertiary">
+                      {form.tlsCertPath || 'Not configured'}
+                    </span>
+                    <Button variant="secondary" size="sm" onClick={handleBrowseCert}>
+                      {t("common.browse")}
+                    </Button>
+                  </div>
+                </SettingsRow>
 
-            <SettingsRow label={t("settings.server.privateKey")}>
-              <div className="flex items-center gap-2">
-                <span className="max-w-[200px] truncate text-label-sm text-tertiary">
-                  {form.tlsKeyPath || 'Not configured'}
-                </span>
-                <Button variant="secondary" size="sm" onClick={handleBrowseKey}>
-                  {t("common.browse")}
-                </Button>
-              </div>
-            </SettingsRow>
+                <SettingsRow label={t("settings.server.privateKey")}>
+                  <div className="flex items-center gap-2">
+                    <span className="max-w-[200px] truncate text-label-sm text-tertiary">
+                      {form.tlsKeyPath || 'Not configured'}
+                    </span>
+                    <Button variant="secondary" size="sm" onClick={handleBrowseKey}>
+                      {t("common.browse")}
+                    </Button>
+                  </div>
+                </SettingsRow>
+              </>
+            )}
           </SettingsCard>
 
-          {form.enabled && !hasTls && (
+          {form.enabled && isNetwork && !hasTls && (
             <div className="flex items-start gap-2.5 rounded-lg bg-info-tint px-3.5 py-2.5 inset-ring inset-ring-[var(--info-border)]">
               <AlertTriangle className="mt-px size-4 shrink-0 text-info" aria-hidden />
               <span className="text-label text-foreground">
