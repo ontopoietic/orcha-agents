@@ -4,7 +4,7 @@ import { createServer, type AddressInfo, type Server } from 'net'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { pathToFileURL } from 'url'
-import { isLoopbackPortFree, ServerStart } from '../server-mode'
+import { isLoopbackPortFree, ServerStart, writeServerModeLog } from '../server-mode'
 
 const TOKEN = '0123456789abcdef'
 const start = (host: string, port: number, tokenValid = true) => {
@@ -63,6 +63,27 @@ describe('ServerStart', () => {
 
   it('gives up on other errors', () => {
     expect(start('127.0.0.1', 9100).start.next('EACCES')).toBeNull()
+  })
+})
+
+describe('writeServerModeLog', () => {
+  it('appends one JSON line per entry and moves a big log aside', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'server-mode-log-'))
+    const file = join(dir, 'logs', 'server-mode.log')
+    try {
+      writeServerModeLog('warn', 'port-in-use', dir)
+      writeServerModeLog('info', 'Listening', dir)
+      const lines = readFileSync(file, 'utf-8').trim().split('\n').map(line => JSON.parse(line))
+      expect(lines.map(l => [l.level, l.message])).toEqual([['warn', '[server-mode] port-in-use'], ['info', '[server-mode] Listening']])
+
+      writeFileSync(file, 'x'.repeat(300 * 1024))
+      writeServerModeLog('info', 'after rotation', dir)
+      expect(readFileSync(file, 'utf-8')).toContain('after rotation')
+      expect(readFileSync(file, 'utf-8').length).toBeLessThan(1024)
+      expect(readFileSync(`${file}.1`, 'utf-8').length).toBe(300 * 1024)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })
 

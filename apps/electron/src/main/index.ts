@@ -80,7 +80,7 @@ import { createElectronPlatform } from './platform'
 import type { HandlerDeps } from './handlers/handler-deps'
 import { bootstrapServer, releaseServerLock } from '@craft-agent/server-core/bootstrap'
 import { removeServerRuntime, writeServerRuntime } from '@craft-agent/shared/config'
-import { ServerStart, saveServerSettings } from './server-mode'
+import { ServerStart, saveServerSettings, writeServerModeLog } from './server-mode'
 import { createMessagingBootstrap, type MessagingBootstrapHandle } from '@craft-agent/messaging-gateway'
 import { getCredentialManager } from '@craft-agent/shared/credentials'
 import { initModelRefreshService, getModelRefreshService, setFetcherPlatform } from '@craft-agent/server-core/model-fetchers'
@@ -694,8 +694,9 @@ app.whenReady().then(async () => {
       const serverStart = new ServerStart(
         { host: rpcHost, port: rpcPort, token: serverToken, tls },
         isHeadless || isValidServerToken(serverToken),
-        ({ reason, mode }) => mainLog.warn(
-          `[server-mode] ${reason}: can't use ${rpcHost}:${rpcPort} as configured, ` +
+        ({ reason, mode }) => logServerMode(
+          'warn',
+          `${reason}: can't use ${rpcHost}:${rpcPort} as configured, ` +
           (mode === 'loopback' ? 'using a free local port' : 'running for this app only on a free local port'),
         ),
       )
@@ -1110,7 +1111,7 @@ app.whenReady().then(async () => {
       }
       const serverFallback = serverModeEnabled ? serverStart.fallback : null
       if (serverModeEnabled) {
-        mainLog.info(`[server-mode] Listening on ${instance.protocol}://${instance.host}:${instance.port}`)
+        logServerMode('info', `Listening on ${instance.protocol}://${instance.host}:${instance.port}`)
       }
 
       // Tell local programs where the server really listens
@@ -1364,6 +1365,11 @@ app.on('window-all-closed', () => {
   }
 })
 
+function logServerMode(level: 'info' | 'warn' | 'error', message: string): void {
+  mainLog[level](`[server-mode] ${message}`)
+  writeServerModeLog(level, message)
+}
+
 /** Remove server-runtime.json on the way out, unless a newer launch already wrote its own. */
 function removeOwnServerRuntime(): void {
   try {
@@ -1379,7 +1385,7 @@ function removeOwnServerRuntime(): void {
  */
 function quitAfterServerFailure(error: unknown, options: { showDialog: boolean; serverMode: boolean }): void {
   const reason = error instanceof Error ? error.message : String(error)
-  mainLog.error('[server-mode] The embedded server could not start, quitting:', reason, (error as Error)?.stack)
+  logServerMode('error', `The embedded server could not start, quitting: ${reason}`)
   if (options.showDialog) {
     dialog.showErrorBox(
       i18n.t('dialog.serverStartFailed.title'),

@@ -3,8 +3,9 @@
  * token it can't use, and saving the Server settings page.
  */
 
-import { existsSync } from 'fs'
+import { appendFileSync, existsSync, mkdirSync, renameSync, statSync } from 'fs'
 import { createServer } from 'net'
+import { join } from 'path'
 import { randomUUID } from 'crypto'
 import {
   assertServerConfigSavable,
@@ -13,8 +14,26 @@ import {
   isLoopbackHost,
   setServerConfig,
 } from '@craft-agent/shared/config'
+import { CONFIG_DIR } from '@craft-agent/shared/config/paths'
 import type { ServerConfig, ServerFallback } from '@craft-agent/shared/config/server-config'
 import type { ListenTarget } from '@craft-agent/server-core/bootstrap'
+
+const LOG_MAX_BYTES = 256 * 1024
+
+/**
+ * Always-on log at CONFIG_DIR/logs/server-mode.log: packaged builds turn the main log
+ * off, so a fallback or a failed start would leave no trace. Never pass a token.
+ */
+export function writeServerModeLog(level: 'info' | 'warn' | 'error', message: string, dir: string = CONFIG_DIR): void {
+  const file = join(dir, 'logs', 'server-mode.log')
+  try {
+    mkdirSync(join(dir, 'logs'), { recursive: true })
+    if (existsSync(file) && statSync(file).size > LOG_MAX_BYTES) renameSync(file, `${file}.1`)
+    appendFileSync(file, `${JSON.stringify({ timestamp: new Date().toISOString(), level, message: `[server-mode] ${message}` })}\n`)
+  } catch {
+    // Logging must not keep the app from starting
+  }
+}
 
 /**
  * Whether 127.0.0.1:port is free. macOS lets us bind 0.0.0.0:port while another
