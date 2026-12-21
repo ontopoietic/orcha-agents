@@ -42,7 +42,15 @@ export interface ServerStatus {
   needsRestart: boolean
   /** True when server is bound to a network address without TLS */
   insecureWarning: boolean
+  /** Why the server didn't start as configured, null when it did */
+  fallback: ServerFallbackReason | null
+  /** Whether other programs can connect with the saved token */
+  acceptsClients: boolean
+  /** Port the server was meant to use (differs from `port` after a fallback) */
+  requestedPort: number
 }
+
+export type ServerFallbackReason = 'port-in-use' | 'invalid-token'
 
 export const DEFAULT_SERVER_CONFIG: ServerConfig = {
   enabled: false,
@@ -84,13 +92,68 @@ export function resolveServerBinding(config: ServerConfig, hostOverride?: string
   }
 }
 
-/** The settings the running server was started with. */
+/** The settings the running server was meant to start with (before any fallback). */
 export interface RunningServerState {
   enabled: boolean
   host: string
   port: number
   tls: boolean
   token: string
+}
+
+export const MIN_SERVER_TOKEN_LENGTH = 16
+
+/** Tokens the server refuses to start with (see validateTokenEntropy in server-core's bootstrap). */
+export function isValidServerToken(token: unknown): token is string {
+  return typeof token === 'string' && token.length >= MIN_SERVER_TOKEN_LENGTH && new Set(token).size > 1
+}
+
+export interface ServerFallback {
+  reason: ServerFallbackReason
+  /**
+   * 'loopback': same server on a free port, with the saved token.
+   * 'internal': as if server mode were off, so only this app's own windows connect.
+   */
+  mode: 'loopback' | 'internal'
+}
+
+/**
+ * What to do when the server can't start as configured; null = no way around it.
+ * Remote clients expect the fixed port, so the network server never moves to another one.
+ */
+export function decideServerFallback(problem: {
+  bindScope: ServerBindScope
+  tokenValid: boolean
+  errorCode?: string
+}): ServerFallback | null {
+  if (!problem.tokenValid) return { reason: 'invalid-token', mode: 'internal' }
+  if (problem.errorCode !== 'EADDRINUSE') return null
+  return { reason: 'port-in-use', mode: problem.bindScope === 'loopback' ? 'loopback' : 'internal' }
+}
+
+/**
+ * Throws when `config` can't be saved. `storedToken` is what a save without a token keeps;
+ * with neither, saving generates a token. A bad token doesn't block turning server mode off.
+ */
+export function assertServerConfigSavable(
+  config: ServerConfig,
+  env: { storedToken?: string; fileExists: (path: string) => boolean },
+): void {
+  if (!Number.isInteger(config.port) || config.port < 1024 || config.port > 65535) {
+    throw new Error(`Port must be between 1024 and 65535, got ${config.port}`)
+  }
+  const token = config.token || env.storedToken
+  if (config.enabled && token && !isValidServerToken(token)) {
+    throw new Error(`Invalid token: use at least ${MIN_SERVER_TOKEN_LENGTH} random characters`)
+  }
+  // The certificate is unused, and hidden in the UI, on loopback
+  if (config.bindScope === 'loopback') return
+  if (config.tlsCertPath && !env.fileExists(config.tlsCertPath)) {
+    throw new Error(`Certificate file not found: ${config.tlsCertPath}`)
+  }
+  if (config.tlsKeyPath && !env.fileExists(config.tlsKeyPath)) {
+    throw new Error(`Private key file not found: ${config.tlsKeyPath}`)
+  }
 }
 
 /** Whether the saved config would start the server differently from how it runs now. */

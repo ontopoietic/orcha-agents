@@ -4,7 +4,10 @@ import { tmpdir } from 'os'
 import { join } from 'path'
 import { pathToFileURL } from 'url'
 import {
+  assertServerConfigSavable,
+  decideServerFallback,
   DEFAULT_SERVER_CONFIG,
+  isValidServerToken,
   normalizeServerConfig,
   resolveServerBinding,
   serverNeedsRestart,
@@ -77,6 +80,64 @@ describe('serverNeedsRestart', () => {
 
   it('ignores the random port and token while server mode is off', () => {
     expect(serverNeedsRestart(DEFAULT_SERVER_CONFIG, { ...running, enabled: false, port: 51234, token: 'random' })).toBe(false)
+  })
+})
+
+describe('decideServerFallback', () => {
+  const ok = { tokenValid: true }
+
+  it('moves a loopback server to a free port when its port is in use', () => {
+    expect(decideServerFallback({ ...ok, bindScope: 'loopback', errorCode: 'EADDRINUSE' }))
+      .toEqual({ reason: 'port-in-use', mode: 'loopback' })
+  })
+
+  it('never moves the network server, only the app itself goes on', () => {
+    expect(decideServerFallback({ ...ok, bindScope: 'network', errorCode: 'EADDRINUSE' }))
+      .toEqual({ reason: 'port-in-use', mode: 'internal' })
+  })
+
+  it('does not serve other programs with an invalid token, whatever else is wrong', () => {
+    for (const bindScope of ['loopback', 'network'] as const) {
+      for (const errorCode of [undefined, 'EADDRINUSE']) {
+        expect(decideServerFallback({ bindScope, tokenValid: false, errorCode }))
+          .toEqual({ reason: 'invalid-token', mode: 'internal' })
+      }
+    }
+  })
+
+  it('has no way around other errors', () => {
+    expect(decideServerFallback({ ...ok, bindScope: 'loopback', errorCode: 'EACCES' })).toBeNull()
+    expect(decideServerFallback({ ...ok, bindScope: 'network' })).toBeNull()
+  })
+})
+
+describe('server tokens', () => {
+  const token = '0123456789abcdef'
+  const save = (config: Partial<ServerConfig>, storedToken?: string, fileExists = () => true) =>
+    () => assertServerConfigSavable({ ...loopback, ...config }, { storedToken, fileExists })
+
+  it('need 16 characters that are not all the same', () => {
+    expect(isValidServerToken(token)).toBe(true)
+    for (const bad of [undefined, '', 'abc', token.slice(1), 'a'.repeat(20), 1234567890123456]) {
+      expect(isValidServerToken(bad)).toBe(false)
+    }
+  })
+
+  it('are checked on save, the kept stored one included', () => {
+    expect(save({ token: 'abc' })).toThrow('Invalid token')
+    expect(save({ token: undefined }, 'abc')).toThrow('Invalid token')
+    expect(save({ token })).not.toThrow()
+    expect(save({ token: undefined })).not.toThrow() // first enable: one is generated
+  })
+
+  it('do not block turning server mode off', () => {
+    expect(save({ enabled: false, token: 'abc' })).not.toThrow()
+  })
+
+  it('are checked along with port and, for the network, the certificate', () => {
+    expect(save({ token, port: 80 })).toThrow('Port must be')
+    expect(save({ token, ...certificate }, undefined, () => false)).not.toThrow()
+    expect(save({ token, ...certificate, bindScope: 'network' }, undefined, () => false)).toThrow('Certificate file not found')
   })
 })
 
