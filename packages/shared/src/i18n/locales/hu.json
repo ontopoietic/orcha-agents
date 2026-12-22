@@ -189,6 +189,8 @@
   "chat.backgroundTask.typeSubSession": "Almunkamenet",
   "chat.backgroundTask.typeWorkflow": "Háttér-munkafolyamat",
   "chat.backgroundTask.waiting": "Várakozás a kimenetre…",
+  "chat.bareSession": "bare",
+  "chat.bareSessionDescription": "Minimális munkamenet: a modell csak a létrehozó program rendszerpromptját és az üzeneteket látja, az alkalmazás utasításai, eszközei, forrásai és kontextusa nélkül.",
   "chat.branch": "Branch",
   "chat.branchFromThisMessage": "Ág létrehozása ebből az üzenetből",
   "chat.branchFromThisMessageDescription": "Fedezz fel egy alternatív irányt anélkül, hogy megszakítanád a beszélgetés menetét.",

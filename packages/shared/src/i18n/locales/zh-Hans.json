@@ -189,6 +189,8 @@
   "chat.backgroundTask.typeSubSession": "子会话",
   "chat.backgroundTask.typeWorkflow": "后台工作流",
   "chat.backgroundTask.waiting": "正在等待输出…",
+  "chat.bareSession": "bare",
+  "chat.bareSessionDescription": "精简会话：模型只看到创建它的程序所设的系统提示和消息，不含应用的指令、工具、来源和上下文。",
   "chat.branch": "分支",
   "chat.branchFromThisMessage": "从这条消息创建分支",
   "chat.branchFromThisMessageDescription": "在不打断这段对话流程的情况下探索另一种方向。",

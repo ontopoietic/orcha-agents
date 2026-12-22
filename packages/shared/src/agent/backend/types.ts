@@ -179,7 +179,10 @@ export interface CoreBackendConfig {
   };
 
   /** System prompt preset ('default' | 'mini' | custom string) */
-  systemPromptPreset?: 'default' | 'mini' | string;
+  systemPromptPreset?: 'default' | 'mini' | 'bare' | string;
+
+  /** System prompt of a `bare` session (ignored by other presets); see bare-session.ts */
+  systemPromptText?: string;
 
   /**
    * Agent profile: `coding` = coding mode (lean system prompt, coding per-message context, coding

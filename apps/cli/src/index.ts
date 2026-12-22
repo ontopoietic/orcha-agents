@@ -7,6 +7,7 @@
  * messages with real-time streaming, and validating server health.
  */
 
+import { readFileSync } from 'fs'
 import { resolve } from 'path'
 import { CliRpcClient } from './client.ts'
 
@@ -31,6 +32,10 @@ export interface CliArgs {
   noCleanup: boolean
   /** Start the `run` session in coding mode (lean coding prompt + session tools) */
   coding: boolean
+  /** systemPromptPreset for created sessions (`run`, `session create`), e.g. 'bare' */
+  preset?: string
+  /** systemPromptText for created sessions: the text, or `@path` to read it from a file */
+  systemPrompt?: string
   noSpinner: boolean
   verbose: boolean
   serverEntry?: string
@@ -58,6 +63,8 @@ export function parseArgs(argv: string[]): CliArgs {
   let outputFormat = 'text'
   let noCleanup = false
   let coding = false
+  let preset: string | undefined
+  let systemPrompt: string | undefined
   let noSpinner = false
   let verbose = false
   let serverEntry: string | undefined
@@ -105,6 +112,12 @@ export function parseArgs(argv: string[]): CliArgs {
         break
       case '--coding':
         coding = true
+        break
+      case '--preset':
+        preset = args[++i]
+        break
+      case '--system-prompt':
+        systemPrompt = args[++i]
         break
       case '--disable-spinner':
       case '--no-spinner':
@@ -160,7 +173,7 @@ export function parseArgs(argv: string[]): CliArgs {
   if (!apiKey) apiKey = process.env.LLM_API_KEY ?? ''
   if (!baseUrl) baseUrl = process.env.LLM_BASE_URL ?? ''
 
-  return { url, token, workspace, timeout, json, tlsCa, sendTimeout, command, rest, sources, mode, outputFormat, noCleanup, coding, noSpinner, verbose, serverEntry, workspaceDir, provider, model, apiKey, baseUrl }
+  return { url, token, workspace, timeout, json, tlsCa, sendTimeout, command, rest, sources, mode, outputFormat, noCleanup, coding, preset, systemPrompt, noSpinner, verbose, serverEntry, workspaceDir, provider, model, apiKey, baseUrl }
 }
 
 // ---------------------------------------------------------------------------
@@ -331,6 +344,22 @@ async function cmdSources(client: CliRpcClient, args: CliArgs): Promise<void> {
   out(result, args.json)
 }
 
+/**
+ * `sessions:create` options from --preset / --system-prompt. `@path` reads the prompt from a
+ * file. A system prompt alone implies the bare preset, the only one that uses it.
+ */
+export function sessionPresetOptions(
+  args: Pick<CliArgs, 'preset' | 'systemPrompt'>,
+  readFile: (path: string) => string = (path) => readFileSync(path, 'utf-8'),
+): { systemPromptPreset?: string; systemPromptText?: string } {
+  const text = args.systemPrompt?.startsWith('@') ? readFile(args.systemPrompt.slice(1)) : args.systemPrompt
+  const preset = args.preset ?? (text !== undefined ? 'bare' : undefined)
+  return {
+    ...(preset ? { systemPromptPreset: preset } : {}),
+    ...(text !== undefined ? { systemPromptText: text } : {}),
+  }
+}
+
 async function cmdSessionCreate(client: CliRpcClient, args: CliArgs): Promise<void> {
   await client.connect()
   const workspaceId = await resolveWorkspace(client, args.workspace)
@@ -348,6 +377,7 @@ async function cmdSessionCreate(client: CliRpcClient, args: CliArgs): Promise<vo
   const opts: Record<string, unknown> = {}
   if (name) opts.name = name
   if (args.mode) opts.permissionMode = args.mode
+  Object.assign(opts, sessionPresetOptions(args))
 
   const result = await client.invoke('sessions:create', workspaceId, opts)
   out(result, args.json)
@@ -715,6 +745,7 @@ async function cmdRun(args: CliArgs): Promise<void> {
       unattended: true,
       // Only when asked: omitting it lets the workspace default apply
       ...(args.coding ? { codingMode: true } : {}),
+      ...sessionPresetOptions(args),
     })) as { id: string }
     sessionId = session.id
 
@@ -1945,6 +1976,8 @@ Commands:
                          --output-format     text or stream-json (default: text)
                          --no-cleanup        Keep session after completion
                          --coding            Coding mode: lean coding prompt and tools
+                         --preset bare       Bare session: no app prompt, tools, sources or context
+                         --system-prompt <text|@file>  System prompt of a bare session
                          --server-entry      Path to server/index.ts
   ping                   Verify connectivity (clientId + latency)
   health                 Check credential store health
@@ -1953,7 +1986,7 @@ Commands:
   sessions               List sessions in workspace
   connections            List LLM connections
   sources                List configured sources
-  session create         Create a session (--name, --mode)
+  session create         Create a session (--name, --mode, --preset, --system-prompt)
   session messages <id>  Print session message history
   session delete <id>    Delete a session
   send <id> <message>    Send message and stream AI response

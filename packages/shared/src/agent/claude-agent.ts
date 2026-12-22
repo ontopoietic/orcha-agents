@@ -9,6 +9,7 @@ type ContentBlockParam =
 import { z } from 'zod';
 import { getSystemPrompt } from '../prompts/system.ts';
 import { BaseAgent, type MiniAgentConfig, MINI_AGENT_TOOLS, MINI_AGENT_MCP_KEYS } from './base-agent.ts';
+import { bareQueryOptions, isBareSystemPromptPreset } from './bare-session.ts';
 import type { BackendConfig, PostInitResult, PermissionRequestType, SdkMcpServerConfig } from './backend/types.ts';
 // Plan types are used by UI components; not needed in craft-agent.ts since Safe Mode is user-controlled
 import { parseError, type AgentError } from './errors.ts';
@@ -1312,6 +1313,8 @@ export class ClaudeAgent extends BaseAgent {
       // Get centralized mini agent configuration (from BaseAgent)
       // This ensures Claude and Codex agents use the same detection and constants
       const miniConfig = this.getMiniAgentConfig();
+      // ORCHA §19: bare sessions get the caller's system prompt only — no tools, MCP or app context
+      const bare = isBareSystemPromptPreset(this.config.systemPromptPreset);
 
       // Block SDK tools that require UI we don't have:
       // - EnterPlanMode/ExitPlanMode: We use safe mode instead (user-controlled via UI)
@@ -1324,7 +1327,7 @@ export class ClaudeAgent extends BaseAgent {
       // Regular agents: full set including preferences, docs, and user sources
 
       // Build per-source proxy servers from centralized MCP pool (if available)
-      const sourceProxies = this.config.mcpPool ? createSourceProxyServers(this.config.mcpPool) : {};
+      const sourceProxies = this.config.mcpPool && !bare ? createSourceProxyServers(this.config.mcpPool) : {};
       const sourceProxyCount = Object.keys(sourceProxies).length;
       if (sourceProxyCount > 0) {
         debug('[chat] Source proxy servers created for', sourceProxyCount, 'sources');
@@ -1416,6 +1419,8 @@ export class ClaudeAgent extends BaseAgent {
       // observer catch up; the gate flips automatically once coverage holds.
       const streamingReplacementActive =
         !_isRetry &&
+        // A bare session gets no conversation tail, so it keeps the SDK's own history
+        !bare &&
         isStreamingModeEnabled() &&
         streamingTailCoversHistory(sessionId, this.workspaceRootPath);
       if (isStreamingModeEnabled() && !streamingReplacementActive && !_isRetry) {
@@ -1895,7 +1900,9 @@ export class ClaudeAgent extends BaseAgent {
         // No plugins — skills are handled by BaseAgent.chat() via read-before-execute
         // (the model reads SKILL.md files directly, enforced by PrerequisiteManager)
         plugins: [],
+        ...(bare ? bareQueryOptions(this.config.systemPromptText) : {}),
       };
+      if (bare) debug('[ClaudeAgent] Bare session: caller system prompt only, no tools, MCP servers or settings');
 
       // Capture the binary path the SDK will actually use (Electron-bundled custom
       // path, CLI/dev-runtime path from getDefaultOptions, or undefined for SDK

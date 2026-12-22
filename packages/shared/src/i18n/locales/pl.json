@@ -191,6 +191,8 @@
   "chat.backgroundTask.typeSubSession": "Podsesja",
   "chat.backgroundTask.typeWorkflow": "Przepływ pracy w tle",
   "chat.backgroundTask.waiting": "Oczekiwanie na wynik…",
+  "chat.bareSession": "bare",
+  "chat.bareSessionDescription": "Sesja minimalna: model widzi tylko prompt systemowy programu, który ją utworzył, i wiadomości – bez instrukcji, narzędzi, źródeł i kontekstu aplikacji.",
   "chat.branch": "Gałąź",
   "chat.branchFromThisMessage": "Utwórz gałąź z tej wiadomości",
   "chat.branchFromThisMessageDescription": "Sprawdź alternatywny kierunek bez zakłócania toku tej rozmowy.",
