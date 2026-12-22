@@ -39,6 +39,8 @@ export const SESSION_PERSISTENT_FIELDS = [
   'model', 'llmConnection', 'connectionLocked', 'thinkingLevel',
   // Coding mode (lean coding prompt + tool profile; fixed once the session has messages)
   'codingMode',
+  // ORCHA §19: bare sessions (stored only for 'bare') and their system prompt
+  'systemPromptPreset', 'systemPromptText',
   // Coding mode: PRs pinned to this session (chat-header PR carousel; see protocol/pr-watch BoundPr)
   'boundPrs',
   // Coding mode: per-PR monitor state (auto-fix toggle + what it last acted on), keyed by PR id
@@ -173,6 +175,10 @@ export interface SessionConfig {
   thinkingLevel?: ThinkingLevel;
   /** Coding mode: lean coding system prompt and session-tool profile. Fixed once the session has messages. */
   codingMode?: boolean;
+  /** ORCHA §19: 'bare' for a session without app prompt, tools or context (stored only for 'bare') */
+  systemPromptPreset?: string;
+  /** ORCHA §19: system prompt of a bare session */
+  systemPromptText?: string;
   /** Coding mode: PRs pinned to this session, shown in the chat-header PR carousel (pr_bind / pr_unbind). */
   boundPrs?: BoundPr[];
   /** Coding mode: per-PR monitor state (auto-fix), keyed by PR id `host/owner/repo#number`. */
@@ -325,6 +331,10 @@ export interface SessionHeader {
   thinkingLevel?: ThinkingLevel;
   /** Coding mode: lean coding system prompt and session-tool profile. Fixed once the session has messages. */
   codingMode?: boolean;
+  /** ORCHA §19: 'bare' for a session without app prompt, tools or context (stored only for 'bare') */
+  systemPromptPreset?: string;
+  /** ORCHA §19: system prompt of a bare session */
+  systemPromptText?: string;
   /** Coding mode: PRs pinned to this session, shown in the chat-header PR carousel (pr_bind / pr_unbind). */
   boundPrs?: BoundPr[];
   /** Coding mode: per-PR monitor state (auto-fix), keyed by PR id `host/owner/repo#number`. */
@@ -448,6 +458,10 @@ export interface SessionMetadata {
   thinkingLevel?: ThinkingLevel;
   /** Coding mode: lean coding system prompt and session-tool profile. Fixed once the session has messages. */
   codingMode?: boolean;
+  /** ORCHA §19: 'bare' for a session without app prompt, tools or context (stored only for 'bare') */
+  systemPromptPreset?: string;
+  /** ORCHA §19: system prompt of a bare session */
+  systemPromptText?: string;
   /** Coding mode: PRs pinned to this session, shown in the chat-header PR carousel (pr_bind / pr_unbind). */
   boundPrs?: BoundPr[];
   /** Coding mode: per-PR monitor state (auto-fix), keyed by PR id `host/owner/repo#number`. */

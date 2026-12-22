@@ -75,3 +75,25 @@ function createGitFixture(): { root: string; packageDir: string } {
 
   return { root: realpathSync.native(root), packageDir: realpathSync.native(packageDir) };
 }
+
+describe('PromptBuilder bare preset (ORCHA §19)', () => {
+  const workspace = { id: 'workspace', name: 'Workspace', rootPath: '/tmp/craft-prompt-builder-ws' } as any;
+
+  it('adds no context blocks at all, so the message reaches the model unchanged', () => {
+    const builder = new PromptBuilder({
+      workspace,
+      session: { id: 'session-1', workingDirectory: '/tmp' } as any,
+      systemPromptPreset: 'bare',
+    });
+    expect(builder.buildStableContextParts()).toEqual([]);
+    expect(builder.buildVolatileContextParts({ plansFolderPath: '/tmp/plans' }, '<sources>x</sources>')).toEqual([]);
+    expect(builder.buildContextParts({}, '<sources>x</sources>')).toEqual([]);
+  });
+
+  it('leaves the other presets alone', () => {
+    for (const systemPromptPreset of [undefined, 'default', 'mini']) {
+      const builder = new PromptBuilder({ workspace, session: { id: 'session-1' } as any, systemPromptPreset });
+      expect(builder.buildContextParts({}).length).toBeGreaterThan(0);
+    }
+  });
+});

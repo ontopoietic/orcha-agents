@@ -146,9 +146,20 @@ function SessionInfoPopoverContent({ sessionId, sessionFolderPath }: { sessionId
     <div className="flex-1 min-h-0 flex flex-col">
       {/* 16px insets, the same edge as the Session Files header and rows below */}
       <div className="shrink-0 px-4 py-3 border-b border-subtle">
-        <label htmlFor={`session-info-title-${sessionId}`} className="text-label-sm font-medium text-secondary block mb-1.5 select-none">
-          {t("chat.title")}
-        </label>
+        <div className="flex items-center gap-2 mb-1.5">
+          <label htmlFor={`session-info-title-${sessionId}`} className="text-label-sm font-medium text-secondary select-none">
+            {t("chat.title")}
+          </label>
+          {session?.systemPromptPreset === 'bare' && (
+            // ORCHA §19: created by a program without the app's prompt, tools or context
+            <span
+              className="ml-auto rounded-xs bg-fill-hover px-1.5 py-0.5 font-mono text-mono-ui text-tertiary"
+              title={t("chat.bareSessionDescription")}
+            >
+              {t("chat.bareSession")}
+            </span>
+          )}
+        </div>
         <Input
           id={`session-info-title-${sessionId}`}
           value={name}

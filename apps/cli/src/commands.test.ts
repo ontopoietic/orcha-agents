@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'bun:test'
-import { parseArgs, resolveApiKey, shouldSetupLlmConnection } from './index.ts'
+import { parseArgs, resolveApiKey, sessionPresetOptions, shouldSetupLlmConnection } from './index.ts'
 
 // ---------------------------------------------------------------------------
 // Arg parsing tests
@@ -407,5 +407,25 @@ describe('getValidateSteps', () => {
     const srcDelete = names.indexOf('sources:delete')
     expect(cleanup).toBeGreaterThan(-1)
     expect(cleanup).toBeLessThan(srcDelete)
+  })
+})
+
+describe('sessionPresetOptions (ORCHA §19)', () => {
+  it('passes --preset and --system-prompt to sessions:create', () => {
+    expect(sessionPresetOptions({ preset: 'bare', systemPrompt: 'Only JSON.' }))
+      .toEqual({ systemPromptPreset: 'bare', systemPromptText: 'Only JSON.' })
+    expect(sessionPresetOptions({})).toEqual({})
+  })
+
+  it('reads the prompt from a file with @path, and a prompt alone means bare', () => {
+    const read = (path: string) => `contents of ${path}`
+    expect(sessionPresetOptions({ systemPrompt: '@/tmp/prompt.txt' }, read))
+      .toEqual({ systemPromptPreset: 'bare', systemPromptText: 'contents of /tmp/prompt.txt' })
+  })
+
+  it('parses both flags', () => {
+    const args = parseArgs(['bun', 'cli', 'session', 'create', '--preset', 'bare', '--system-prompt', 'Only JSON.'])
+    expect(args.preset).toBe('bare')
+    expect(args.systemPrompt).toBe('Only JSON.')
   })
 })

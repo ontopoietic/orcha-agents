@@ -189,6 +189,8 @@
   "chat.backgroundTask.typeSubSession": "Untersession",
   "chat.backgroundTask.typeWorkflow": "Hintergrund-Workflow",
   "chat.backgroundTask.waiting": "Warte auf Ausgabe…",
+  "chat.bareSession": "bare",
+  "chat.bareSessionDescription": "Schlanke Sitzung: Das Modell sieht nur den Systemprompt des Programms, das sie angelegt hat, und die Nachrichten – ohne die Anweisungen, Werkzeuge, Quellen und den Kontext der App.",
   "chat.branch": "Branch",
   "chat.branchFromThisMessage": "Branch aus dieser Nachricht erstellen",
   "chat.branchFromThisMessageDescription": "Erkunden Sie eine alternative Richtung, ohne den Fluss dieser Unterhaltung zu unterbrechen.",

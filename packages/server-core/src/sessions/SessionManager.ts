@@ -20,7 +20,7 @@ import {
   type BackendHostRuntimeContext,
   type PostInitResult,
 } from '@craft-agent/shared/agent/backend'
-import { type AgentError, parseError, isUsageLimitText } from '@craft-agent/shared/agent'
+import { type AgentError, parseError, isUsageLimitText, isBareSystemPromptPreset } from '@craft-agent/shared/agent'
 import {
   type TurnLimitHit,
   type LimitRecoveryState,
@@ -862,8 +862,10 @@ interface ManagedSession {
   boundPrs?: BoundPr[]
   // Coding mode: per-PR monitor state (auto-fix toggle + what it last acted on), keyed by PR id
   prMonitors?: Record<string, PrMonitorState>
-  // System prompt preset for mini agents ('default' | 'mini')
-  systemPromptPreset?: 'default' | 'mini' | string
+  // System prompt preset: 'mini' agents (EditPopover) or ORCHA §19 'bare' sessions (stored only for 'bare')
+  systemPromptPreset?: 'default' | 'mini' | 'bare' | string
+  // ORCHA §19: system prompt of a bare session
+  systemPromptText?: string
   // Role/type of the last message (for badge display without loading messages)
   lastMessageRole?: 'user' | 'assistant' | 'plan' | 'tool' | 'error'
   // ID of the last final (non-intermediate) assistant message - pre-computed for unread detection
@@ -1126,7 +1128,16 @@ export const MAX_AUTOMATION_CHAIN_DEPTH = 3
  */
 export function isAttendedSession(managed: ManagedSession): boolean {
   return !(managed.triggeredBy || managed.taskRunId || managed.taskSlug || managed.hidden || managed.unattended
-    || managed.systemPromptPreset === 'mini')
+    || managed.systemPromptPreset === 'mini' || isBareSystemPromptPreset(managed.systemPromptPreset))
+}
+
+/**
+ * ORCHA §19: whether the app may make model calls of its own around this session's turns
+ * (titles, decision model, suggestions, semantic labels). Not for mini and bare sessions,
+ * whose callers want exactly one model call per message.
+ */
+export function runsAppModelCalls(managed: Pick<ManagedSession, 'systemPromptPreset'>): boolean {
+  return managed.systemPromptPreset !== 'mini' && !isBareSystemPromptPreset(managed.systemPromptPreset)
 }
 
 /**
@@ -1852,7 +1863,7 @@ export class SessionManager implements ISessionManager {
     const previousThinking = managed.thinkingTrace
     managed.thinkingTrace = undefined
     const log = (line: string) => sessionLog.info(line)
-    const interactive = !managed.hidden && managed.systemPromptPreset !== 'mini'
+    const interactive = !managed.hidden && runsAppModelCalls(managed)
     // A caller-chosen level for this turn wins and is kept for its retries (see the branch above).
     const explicitThinking = options?.thinkingLevel ?? null
     // Slash commands are instructions to the app, and hidden messages (background-task nudges) are
@@ -2877,6 +2888,11 @@ export class SessionManager implements ISessionManager {
         messages: persistableMessages.map(messageToStored),
         tokenUsage: managed.tokenUsage ?? DEFAULT_TOKEN_USAGE,
       } as StoredSession
+      // ORCHA §19: only a bare session's preset is stored; mini sessions stay as they were
+      if (!isBareSystemPromptPreset(storedSession.systemPromptPreset)) {
+        delete storedSession.systemPromptPreset
+        delete storedSession.systemPromptText
+      }
 
       // Queue for async persistence with debouncing
       sessionPersistenceQueue.enqueue(storedSession)
@@ -3414,7 +3430,9 @@ export class SessionManager implements ISessionManager {
     // Get default model from workspace config (used when no session-specific model is set)
     const defaultModel = wsConfig?.defaults?.model
     // Get default enabled sources from workspace config
-    const defaultEnabledSourceSlugs = options?.enabledSourceSlugs ?? wsConfig?.defaults?.enabledSourceSlugs
+    const defaultEnabledSourceSlugs = isBareSystemPromptPreset(options?.systemPromptPreset)
+      ? []
+      : options?.enabledSourceSlugs ?? wsConfig?.defaults?.enabledSourceSlugs
 
     // Fork (connection failover): a new session does not start on an account that is limited
     // right now — it starts on that connection's failover target instead.
@@ -3455,6 +3473,16 @@ export class SessionManager implements ISessionManager {
     })
     const targetProviderType = targetBackendContext.connection?.providerType
       ?? (targetBackendContext.provider === 'pi' ? 'pi' : 'anthropic')
+
+    // ORCHA §19: bare sessions exist for the Claude backend only; say so instead of quietly
+    // creating a default session. They never use sources (no tools, no MCP servers).
+    const bare = isBareSystemPromptPreset(options?.systemPromptPreset)
+    if (bare && targetBackendContext.provider !== 'anthropic') {
+      throw new Error(`systemPromptPreset 'bare' needs a Claude connection; ${targetBackendContext.connection?.slug ?? 'this connection'} uses the ${targetBackendContext.provider} backend`)
+    }
+    if (bare && options?.enabledSourceSlugs?.length) {
+      sessionLog.warn(`Bare session: ignoring enabledSourceSlugs (${options.enabledSourceSlugs.join(', ')})`)
+    }
     const targetPiAuthProvider = targetBackendContext.connection?.piAuthProvider
 
     // Resolve working directory from options:
@@ -3718,7 +3746,7 @@ export class SessionManager implements ISessionManager {
       // Persist only an EXPLICIT selection (e.g. a task's spec.sources on its subtasks).
       // The workspace-default fallback stays dynamic — freezing it into the header would
       // pin every ordinary session to the defaults as of its creation time.
-      enabledSourceSlugs: options?.enabledSourceSlugs,
+      enabledSourceSlugs: isBareSystemPromptPreset(options?.systemPromptPreset) ? [] : options?.enabledSourceSlugs,
     })
 
     // Branch: copy messages from source session up to and including the branch point
@@ -3805,6 +3833,7 @@ export class SessionManager implements ISessionManager {
       // Coding mode: branch source → caller → workspace default. Stored only when on, so default sessions stay unchanged.
       codingMode: (validatedBranch ? branchSourceCodingMode : options?.codingMode ?? wsConfig?.defaults?.codingMode) || undefined,
       systemPromptPreset: options?.systemPromptPreset,
+      systemPromptText: isBareSystemPromptPreset(options?.systemPromptPreset) ? options?.systemPromptText : undefined,
       enabledSourceSlugs: defaultEnabledSourceSlugs,
       branchFromMessageId: validatedBranch?.sourceMessageId,
       branchContextStrategy: validatedBranch?.branchContextStrategy,
@@ -3821,6 +3850,8 @@ export class SessionManager implements ISessionManager {
       notifyParentOnComplete: options?.parentSessionId ? options?.notifyParentOnComplete : undefined,
     })
     if (options?.unattended) managed.unattended = true
+    // ORCHA §19: write the preset now — it must survive a restart before the first message
+    if (isBareSystemPromptPreset(managed.systemPromptPreset)) this.persistSession(managed)
 
     // Eagerly load messages for branched sessions so the renderer gets the full
     // conversation immediately (needed for scroll-to-bottom on panel open)
@@ -4398,6 +4429,7 @@ export class SessionManager implements ISessionManager {
         skipConfigWatcher: true, // Server owns workspace-level ConfigWatcher — don't duplicate in agents
         automationSystem: this.automationSystems.get(managed.workspace.rootPath),
         systemPromptPreset: managed.systemPromptPreset,
+        systemPromptText: managed.systemPromptText,
         agentProfile: managed.codingMode ? 'coding' : undefined,
         debugMode: _platform?.isDebugMode ? { enabled: true, logFilePath: _platform.getLogFilePath?.() } : undefined,
         enable1MContext: await (async () => { const { getEnable1MContext } = await import('@craft-agent/shared/config/storage'); return getEnable1MContext(); })(),
@@ -5777,6 +5809,11 @@ export class SessionManager implements ISessionManager {
       if (!connection) {
         sessionLog.warn(`setSessionConnection: connection "${connectionSlug}" not found`)
         throw new Error(`LLM connection "${connectionSlug}" not found`)
+      }
+      // ORCHA §19: a bare session stays on the Claude backend
+      if (isBareSystemPromptPreset(managed.systemPromptPreset)
+          && resolveBackendContext({ sessionConnectionSlug: connectionSlug }).provider !== 'anthropic') {
+        throw new Error(`A bare session needs a Claude connection; "${connectionSlug}" is not one`)
       }
 
       managed.llmConnection = connectionSlug
@@ -7388,8 +7425,8 @@ export class SessionManager implements ISessionManager {
         }, managed.workspace.id)
 
         // Generate AI title asynchronously using agent's SDK
-        // (waits briefly for agent creation if needed)
-        void this.generateTitleUnlessSmallTalk(managed, message)
+        // (waits briefly for agent creation if needed). Bare sessions keep the plain title.
+        if (runsAppModelCalls(managed)) void this.generateTitleUnlessSmallTalk(managed, message)
       }
     }
 
@@ -7402,7 +7439,7 @@ export class SessionManager implements ISessionManager {
       try {
         const labelTree = listLabels(managed.workspace.rootPath)
         this.applyAutoLabelMatches(managed, evaluateAutoLabels(message, labelTree, managed.labels ?? []), labelTree)
-        void this.applySemanticAutoLabels(managed, message, labelTree)
+        if (runsAppModelCalls(managed)) void this.applySemanticAutoLabels(managed, message, labelTree)
       } catch (e) {
         sessionLog.warn(`Auto-label evaluation failed for session ${sessionId}:`, e)
       }
@@ -8702,7 +8739,7 @@ export class SessionManager implements ISessionManager {
 
         // Hidden/mini sessions have no status worth changing; task sessions are the Conductor's.
         if (reason === 'complete' && didReceiveNewFinalMessage && currentFinalMessageId
-            && !managed.hidden && managed.systemPromptPreset !== 'mini' && !managed.taskRunId && !managed.taskSlug) {
+            && !managed.hidden && runsAppModelCalls(managed) && !managed.taskRunId && !managed.taskSlug) {
           void this.applyTurnOutcome(managed, currentFinalMessageId)
           if (!managed.triggeredBy) void this.refreshTitleIfDrifted(managed)
         }

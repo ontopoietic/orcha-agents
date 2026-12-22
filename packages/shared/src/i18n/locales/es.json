@@ -189,6 +189,8 @@
   "chat.backgroundTask.typeSubSession": "Subsesión",
   "chat.backgroundTask.typeWorkflow": "Flujo en segundo plano",
   "chat.backgroundTask.waiting": "Esperando la salida…",
+  "chat.bareSession": "bare",
+  "chat.bareSessionDescription": "Sesión mínima: el modelo solo ve el prompt de sistema del programa que la creó y los mensajes, sin las instrucciones, herramientas, fuentes ni el contexto de la app.",
   "chat.branch": "Rama",
   "chat.branchFromThisMessage": "Crear rama desde este mensaje",
   "chat.branchFromThisMessageDescription": "Explora una dirección alternativa sin interrumpir el flujo de esta conversación.",

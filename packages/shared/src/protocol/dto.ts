@@ -78,6 +78,8 @@ export interface Session {
   thinkingLevel?: ThinkingLevel
   /** Coding mode: lean coding prompt + session-tool profile (fixed once the session has messages) */
   codingMode?: boolean
+  /** ORCHA §19: 'bare' marks a session without app prompt, tools or context */
+  systemPromptPreset?: string
   /** Coding mode: PRs pinned to this session (chat-header PR carousel; see pr_bind / pr_unbind) */
   boundPrs?: BoundPr[]
   /** Coding mode: per-PR monitor state (auto-fix), keyed by PR id */
@@ -154,7 +156,13 @@ export interface CreateSessionOptions {
   workingDirectory?: string | 'user_default' | 'none'
   model?: string
   llmConnection?: string
-  systemPromptPreset?: 'default' | 'mini' | string
+  systemPromptPreset?: 'default' | 'mini' | 'bare' | string
+  /**
+   * ORCHA §19: system prompt of a `bare` session (only used with systemPromptPreset 'bare';
+   * defaults to a one-line "follow the instructions"). A bare session has no tools, sources,
+   * MCP servers or app context, and runs on Claude connections only.
+   */
+  systemPromptText?: string
   hidden?: boolean
   /** Nobody answers prompts in this session (CLI runs): features that would add a prompt skip it. */
   unattended?: boolean

@@ -27,6 +27,7 @@ import { maybeTriggerObserver } from '../../sessions/observation-trigger.ts';
 import { maybeTriggerReflector } from '../../sessions/reflection-trigger.ts';
 import { buildConversationTail, isStreamingModeEnabled } from './message-provider.ts';
 import { createLogger } from '../../utils/debug.ts';
+import { isBareSystemPromptPreset } from '../bare-session.ts';
 import type {
   PromptBuilderConfig,
   ContextBlockOptions,
@@ -124,6 +125,10 @@ export class PromptBuilder {
     options: ContextBlockOptions,
     sourceStateBlock?: string
   ): string[] {
+    // ORCHA §19: a bare session's message reaches the model unchanged — and the observer and
+    // reflector triggers below never fire for it.
+    if (this.isBare()) return [];
+
     const parts: string[] = [];
 
     // Date/time first (kept on the user tail to preserve prompt caching)
@@ -216,6 +221,8 @@ export class PromptBuilder {
    * number of times per turn.
    */
   buildStableContextParts(): string[] {
+    if (this.isBare()) return [];
+
     const parts: string[] = [];
 
     // Workspace capabilities
@@ -572,5 +579,9 @@ Please continue the conversation naturally from where we left off.
    */
   getSystemPromptPreset(): string {
     return this.config.systemPromptPreset ?? 'default';
+  }
+
+  private isBare(): boolean {
+    return isBareSystemPromptPreset(this.config.systemPromptPreset);
   }
 }

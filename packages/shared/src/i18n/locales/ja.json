@@ -189,6 +189,8 @@
   "chat.backgroundTask.typeSubSession": "サブセッション",
   "chat.backgroundTask.typeWorkflow": "バックグラウンドワークフロー",
   "chat.backgroundTask.waiting": "出力を待っています…",
+  "chat.bareSession": "bare",
+  "chat.bareSessionDescription": "最小セッション：モデルには、作成したプログラムのシステムプロンプトとメッセージだけが渡され、アプリの指示・ツール・ソース・コンテキストは含まれません。",
   "chat.branch": "ブランチ",
   "chat.branchFromThisMessage": "このメッセージからブランチを作成",
   "chat.branchFromThisMessageDescription": "この会話の流れを崩さずに、別の方向を試せます。",

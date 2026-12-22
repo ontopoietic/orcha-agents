@@ -189,6 +189,8 @@
   "chat.backgroundTask.typeSubSession": "Sub-session",
   "chat.backgroundTask.typeWorkflow": "Background workflow",
   "chat.backgroundTask.waiting": "Waiting for output…",
+  "chat.bareSession": "bare",
+  "chat.bareSessionDescription": "Bare session: the model sees only the system prompt set by the program that created it and the messages, without the app's instructions, tools, sources or context.",
   "chat.branch": "Branch",
   "chat.branchFromThisMessage": "Branch From This Message",
   "chat.branchFromThisMessageDescription": "Explore an alternate direction without disrupting this conversation’s flow.",
