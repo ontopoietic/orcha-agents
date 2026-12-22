@@ -17,6 +17,7 @@ import {
 import { CONFIG_DIR } from '@craft-agent/shared/config/paths'
 import type { ServerConfig, ServerFallback } from '@craft-agent/shared/config/server-config'
 import type { ListenTarget } from '@craft-agent/server-core/bootstrap'
+import { loadServerTls } from '@craft-agent/server-core/transport/tls'
 
 const LOG_MAX_BYTES = 256 * 1024
 
@@ -88,5 +89,11 @@ export class ServerStart {
 /** Save the Server settings page; throws when the config can't work. */
 export function saveServerSettings(config: ServerConfig): void {
   assertServerConfigSavable(config, { storedToken: getServerConfig().token, fileExists: existsSync })
+  // Upstream (OSS #1201): refuse a certificate pair the server couldn't use. Only the network
+  // listener uses one; "Nur dieser Mac" keeps a stored pair unused (ORCHA §18).
+  if (config.bindScope === 'network') {
+    const tls = loadServerTls(config.tlsCertPath, config.tlsKeyPath)
+    if (tls.status === 'error') throw new Error(tls.error)
+  }
   setServerConfig(config)
 }

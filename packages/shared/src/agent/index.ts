@@ -146,6 +146,7 @@ export {
   getAvailableProviders,
   // Types
   type AgentBackend,
+  type AgentCarryOverState,
   type AgentProvider,
   type BackendConfig,
   type PermissionCallback,

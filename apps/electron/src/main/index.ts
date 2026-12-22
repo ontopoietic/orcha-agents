@@ -69,7 +69,7 @@ if (persistedUiLanguage) {
 // Sentry.setUser({ id: machineId })
 
 import { join, delimiter } from 'path'
-import { existsSync, readFileSync } from 'fs'
+import { existsSync } from 'fs'
 import { RPC_CHANNELS } from '@craft-agent/shared/protocol'
 import { SessionManager, setSessionPlatform, setSessionRuntimeHooks } from '@craft-agent/server-core/sessions'
 import { PageThumbnailer } from './page-thumbnailer'
@@ -81,6 +81,7 @@ import type { HandlerDeps } from './handlers/handler-deps'
 import { bootstrapServer, releaseServerLock } from '@craft-agent/server-core/bootstrap'
 import { removeServerRuntime, writeServerRuntime } from '@craft-agent/shared/config'
 import { ServerStart, saveServerSettings, writeServerModeLog } from './server-mode'
+import { loadServerTls } from '@craft-agent/server-core/transport/tls'
 import { createMessagingBootstrap, type MessagingBootstrapHandle } from '@craft-agent/messaging-gateway'
 import { getCredentialManager } from '@craft-agent/shared/credentials'
 import { initModelRefreshService, getModelRefreshService, setFetcherPlatform } from '@craft-agent/server-core/model-fetchers'
@@ -666,24 +667,22 @@ app.whenReady().then(async () => {
         { ...embeddedServerConfig, enabled: serverModeEnabled },
         process.env.CRAFT_RPC_HOST,
       )
-      const rpcHost = binding.host
+      // TLS for remote clients, only where the server is reachable from other machines (ORCHA §18:
+      // "Nur dieser Mac" is always plain ws://). A certificate pair that can't be used keeps the
+      // server on this computer: no cleartext network listener in its place (OSS #1201).
+      const serverTls = serverModeEnabled && !isLoopbackHost(binding.host)
+        ? loadServerTls(embeddedServerConfig.tlsCertPath, embeddedServerConfig.tlsKeyPath)
+        : { status: 'off' as const }
+      const tls = serverTls.status === 'ok' ? serverTls.tls : undefined
+      if (serverTls.status === 'ok') {
+        mainLog.info('[server-mode] TLS enabled')
+      } else if (serverTls.status === 'error') {
+        logServerMode('error', `TLS certificate not usable, accepting connections from this computer only: ${serverTls.error}`)
+      }
+      const rpcHost = serverTls.status === 'error' ? '127.0.0.1' : binding.host
       const rpcPort = process.env.CRAFT_RPC_PORT
         ? parseInt(process.env.CRAFT_RPC_PORT, 10)
         : (serverModeEnabled ? embeddedServerConfig.port : 0)
-
-      // Load TLS certificates if configured
-      let tls: import('@craft-agent/server-core/transport').WsRpcTlsOptions | undefined
-      if (binding.tls && embeddedServerConfig.tlsCertPath && embeddedServerConfig.tlsKeyPath) {
-        try {
-          tls = {
-            cert: readFileSync(embeddedServerConfig.tlsCertPath),
-            key: readFileSync(embeddedServerConfig.tlsKeyPath),
-          }
-          mainLog.info('[server-mode] TLS enabled')
-        } catch (err) {
-          mainLog.error('[server-mode] Failed to load TLS certificates:', err)
-        }
-      }
 
       if (serverModeEnabled) {
         mainLog.info(`[server-mode] Enabled — binding ${rpcHost}:${rpcPort}${tls ? ' (TLS)' : ''}`)
@@ -709,6 +708,8 @@ app.whenReady().then(async () => {
         rpcPort: firstTarget.port,
         tls: firstTarget.tls,
         listenFallback: (error) => isHeadless ? null : serverStart.next((error as NodeJS.ErrnoException)?.code),
+        // The windows' preload connects with plain ws://127.0.0.1 (__get-ws-port below)
+        localWsClients: !isHeadless,
         bundledAssetsRoot: __dirname,
         serverId: 'local',
         serverVersion: app.getVersion(),
@@ -1086,7 +1087,8 @@ app.whenReady().then(async () => {
       })
 
       ipcMain.on('__get-ws-port', (e) => {
-        e.returnValue = instance.port
+        // Not `port`: with TLS (or another host) the network listener can't take the window's ws://127.0.0.1
+        e.returnValue = instance.localPort
       })
       ipcMain.on('__get-ws-token', (e) => {
         e.returnValue = instance.token
@@ -1117,9 +1119,11 @@ app.whenReady().then(async () => {
       // Tell local programs where the server really listens
       try {
         if (serverModeEnabled) {
+          // Where programs on this computer connect with plain ws:// — the main listener, or with TLS
+          // on the network the separate loopback listener the app's own windows use (localPort)
           writeServerRuntime({
-            host: instance.host,
-            port: instance.port,
+            host: '127.0.0.1',
+            port: instance.localPort,
             pid: process.pid,
             startedAt: Date.now(),
             fallback: serverFallback?.reason ?? null,

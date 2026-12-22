@@ -101,7 +101,18 @@ describe('saveServerSettings', () => {
          try { saveServerSettings({ ...config, token: 'abc', port: 9200 }); console.log('SAVED') } catch (e) { console.log('REJECTED ' + e.message) }`,
       ], { env: { ...process.env, CRAFT_CONFIG_DIR: dir }, stdout: 'pipe', stderr: 'pipe' })
       expect(result.stdout.toString(), result.stderr.toString()).toContain('REJECTED Invalid token')
+
       expect(JSON.parse(readFileSync(file, 'utf-8')).serverConfig).toEqual(serverConfig)
+      // A certificate that isn't one: refused for the network, kept unused for loopback
+      const garbage = join(dir, 'garbage.pem')
+      writeFileSync(garbage, 'not a certificate')
+      const tryConfig = (scope: string) => Bun.spawnSync([
+        process.execPath, '--eval',
+        `const { saveServerSettings } = await import('${pathToFileURL(join(import.meta.dir, '..', 'server-mode.ts')).href}');
+         try { saveServerSettings({ ...${JSON.stringify(serverConfig)}, bindScope: '${scope}', tlsCertPath: '${garbage}', tlsKeyPath: '${garbage}' }); console.log('SAVED') } catch (e) { console.log('REJECTED ' + e.message) }`,
+      ], { env: { ...process.env, CRAFT_CONFIG_DIR: dir }, stdout: 'pipe', stderr: 'pipe' }).stdout.toString()
+      expect(tryConfig('network')).toContain('REJECTED')
+      expect(tryConfig('loopback')).toContain('SAVED')
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

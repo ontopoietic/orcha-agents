@@ -8,7 +8,7 @@ import { basename, dirname, join } from 'path'
 import { existsSync } from 'fs'
 import { readFile, writeFile, mkdir } from 'fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
-import { type AgentEvent, type ChatOptions, getPermissionMode, setPermissionMode, setGuardedModeActiveResolver, clampPermissionMode, planExecutionMode, parsePermissionMode, hydratePreviousPermissionMode, getPermissionModeDiagnostics, type PermissionMode, unregisterSessionScopedToolCallbacks, mergeSessionScopedToolCallbacks, AbortReason, type AuthRequest, type AuthResult, type CredentialAuthRequest, type BrowserPaneFns, generateConversationSummary, resolveKeepBackgroundTasksAlive } from '@craft-agent/shared/agent'
+import { type AgentEvent, type AgentCarryOverState, type ChatOptions, getPermissionMode, setPermissionMode, setGuardedModeActiveResolver, clampPermissionMode, planExecutionMode, parsePermissionMode, hydratePreviousPermissionMode, getPermissionModeDiagnostics, type PermissionMode, unregisterSessionScopedToolCallbacks, mergeSessionScopedToolCallbacks, AbortReason, type AuthRequest, type AuthResult, type CredentialAuthRequest, type BrowserPaneFns, generateConversationSummary, resolveKeepBackgroundTasksAlive } from '@craft-agent/shared/agent'
 import {
   resolveSessionConnection,
   createBackendFromConnection,
@@ -142,6 +142,8 @@ import { buildChildSessionBackgroundTaskEntry } from './child-session-background
 import { buildChildSessionBackgroundedEvent, buildChildSessionCompletedEvent } from './child-session-backgrounded-event'
 import { validateArchiveTarget } from './archive-guards'
 import { planArchiveCascade, planUnarchiveCascade, type CascadeNode } from './archive-cascade'
+import { RUNTIME_RELEASE_SWEEP_MS, runtimeReleaseBlocker, type RuntimeReleaseState } from './runtime-release'
+import { listSessionsPage } from './list-sessions'
 import { spawnedSessionOptions, spawnRequestError } from './spawn-options'
 import { planProjectMove, type ProjectChange, type ProjectMoveNode } from './project-move'
 import { runGit } from '../services/git'
@@ -1006,6 +1008,13 @@ interface ManagedSession {
    * the agent must be disposed + recreated rather than refreshed in place.
    */
   backendRestartSignature?: string
+  /**
+   * Runtime-only: what the disposed agent held in memory ("Always Allow" answers, seen sources),
+   * restored into the session's next agent (disposeManagedAgentRuntime → getOrCreateAgent).
+   */
+  agentCarryOver?: AgentCarryOverState
+  /** Runtime-only: last turn start/end or agent event, for the idle runtime release (runtime-release.ts). */
+  lastRuntimeActivityAt?: number
   // Whether the previous turn was interrupted (for context injection on next message).
   // Ephemeral — not persisted to disk. Cleared after one-shot injection.
   wasInterrupted?: boolean
@@ -1279,6 +1288,9 @@ const DELTA_BATCH_INTERVAL_MS = 50  // Flush batched deltas every 50ms
  */
 const HANDOFF_SUMMARY_WAIT_MS = 30_000
 
+/** How long an auth retry waits for the failed turn's loop to end before it disposes that agent. */
+const AUTH_RETRY_TURN_DRAIN_MS = 10_000
+
 interface PendingDelta {
   delta: string
   turnId?: string
@@ -1465,6 +1477,14 @@ export class SessionManager implements ISessionManager {
    * until it is queued, steered or has started its turn (see `sendMessage`).
    */
   private admissionTails: Map<string, Promise<void>> = new Map()
+  /** Sweep releasing idle sessions' runtimes (releaseIdleRuntimes); started by initialize(), cleared by cleanup(). */
+  private runtimeReleaseTimer: ReturnType<typeof setInterval> | null = null
+  /**
+   * Turn loops iterating each agent's chat() (sendAdmittedMessage), with whoever waits for them to
+   * end. An agent is not disposed while one runs: destroying it mid-turn ends its stream early,
+   * which a Claude agent takes for a failed resume (it clears the SDK session and retries).
+   */
+  private agentTurnLoops = new WeakMap<AgentInstance, { count: number; waiters: Array<() => void> }>()
   /** Monotonic clock to ensure strictly increasing message timestamps */
   private lastTimestamp = 0
 
@@ -1992,6 +2012,7 @@ export class SessionManager implements ISessionManager {
   private setProcessing(managed: ManagedSession, processing: boolean): void {
     const was = managed.isProcessing
     managed.isProcessing = processing
+    managed.lastRuntimeActivityAt = Date.now()
     if (!was && processing) {
       sessionRuntimeHooks.onSessionStarted()
     } else if (was && !processing) {
@@ -2637,6 +2658,11 @@ export class SessionManager implements ISessionManager {
     setLargeResultFilter(buildLargeResultFilter({ log: (line) => sessionLog.info(line) }))
     // Guarded mode behaves as Ask while its risk check cannot run (decision layer or feature off).
     setGuardedModeActiveResolver(() => isDecisionFeatureActive('guardedMode'))
+    // Idle sessions give back their CLI/subprocess and MCP connections (runtime-release.ts).
+    if (!this.runtimeReleaseTimer) {
+      this.runtimeReleaseTimer = setInterval(() => this.releaseIdleRuntimes(), RUNTIME_RELEASE_SWEEP_MS)
+      this.runtimeReleaseTimer.unref?.()
+    }
 
     try {
       // Backfill missing `models` arrays on existing LLM connections
@@ -3975,6 +4001,12 @@ export class SessionManager implements ISessionManager {
     this.recoverPendingSteers(managed)
 
     if (managed.agent) {
+      // The next agent resumes the same conversation: keep what this one holds only in memory.
+      try {
+        managed.agentCarryOver = managed.agent.getCarryOverState?.() ?? managed.agentCarryOver
+      } catch (error) {
+        sessionLog.warn(`Failed to read carry-over state for ${sessionId} during ${reason}: ${error instanceof Error ? error.message : error}`)
+      }
       try {
         if (managed.agent.disposeForRestart) {
           await managed.agent.disposeForRestart()
@@ -4011,6 +4043,118 @@ export class SessionManager implements ISessionManager {
     managed.backendRuntimeSignature = undefined
     managed.backendRestartSignature = undefined
     unregisterSessionScopedToolCallbacks(sessionId)
+
+    // The disposed agent's prompts can't be answered any more (e.g. one a Stop left open): withdraw
+    // their cards instead of leaving them to fail with "not pending" when clicked.
+    for (const [requestId, request] of this.pendingPermissionRequests) {
+      if (request.sessionId !== sessionId) continue
+      this.pendingPermissionRequests.delete(requestId)
+      this.emitPermissionResolved(managed, requestId, false)
+    }
+  }
+
+  /**
+   * Release the runtime of every session idle past its threshold (runtime-release.ts). Run by the
+   * sweep initialize() starts; `now` is a test seam.
+   */
+  releaseIdleRuntimes(now: number = Date.now()): void {
+    for (const managed of this.sessions.values()) {
+      if (!managed.agent) continue
+      // An agent created on a path that stamps no activity: measure its idle time from now on
+      managed.lastRuntimeActivityAt ??= now
+      if (runtimeReleaseBlocker(this.runtimeReleaseState(managed, now))) continue
+      void this.releaseIdleRuntime(managed, 'idle', now)
+    }
+  }
+
+  /**
+   * Release the session's runtime if it may still go, in the session's admission slot: a send
+   * reserved before it (sendMessage reserves synchronously, a background task's wake-up included)
+   * has claimed the session by then, so the check finds its turn and keeps the runtime. The next
+   * message creates the runtime again (getOrCreateAgent) and resumes the SDK session.
+   */
+  private async releaseIdleRuntime(managed: ManagedSession, trigger: 'idle' | 'archived', now?: number): Promise<boolean> {
+    let released = false
+    try {
+      await this.sendInSlot(this.reserveAdmission(managed.id), async () => {
+        if (this.sessions.get(managed.id) !== managed) return
+        const at = now ?? Date.now()
+        // The send in flight is this release's own slot
+        const blocker = runtimeReleaseBlocker({ ...this.runtimeReleaseState(managed, at), sendInFlight: false })
+        if (blocker) {
+          if (trigger === 'archived' && blocker !== 'no runtime') {
+            sessionLog.info(`[runtime-release] Keeping the runtime of archived session ${managed.id} for now: ${blocker}`)
+          }
+          return
+        }
+        const idleSeconds = Math.round((at - (managed.lastRuntimeActivityAt ?? at)) / 1000)
+        await this.disposeManagedAgentRuntime(managed, `idle runtime release (${trigger})`)
+        released = true
+        sessionLog.info(`[runtime-release] Released the runtime of session ${managed.id} (${trigger}, idle ${idleSeconds}s)`)
+      })
+    } catch (error) {
+      sessionLog.warn(`[runtime-release] Failed to release the runtime of session ${managed.id}: ${error instanceof Error ? error.message : error}`)
+    }
+    return released
+  }
+
+  private beginTurnLoop(agent: AgentInstance): void {
+    const loops = this.agentTurnLoops.get(agent)
+    if (loops) loops.count++
+    else this.agentTurnLoops.set(agent, { count: 1, waiters: [] })
+  }
+
+  private endTurnLoop(agent: AgentInstance): void {
+    const loops = this.agentTurnLoops.get(agent)
+    if (!loops || --loops.count > 0) return
+    this.agentTurnLoops.delete(agent)
+    for (const resolve of loops.waiters) resolve()
+  }
+
+  private hasTurnLoop(agent: AgentInstance | null): boolean {
+    return !!agent && (this.agentTurnLoops.get(agent)?.count ?? 0) > 0
+  }
+
+  /** Resolves true once no turn loop iterates the agent, false if one still does after `timeoutMs`. */
+  private whenTurnLoopsEnd(agent: AgentInstance, timeoutMs: number): Promise<boolean> {
+    const loops = this.agentTurnLoops.get(agent)
+    if (!loops) return Promise.resolve(true)
+    return new Promise(resolve => {
+      const timer = setTimeout(() => resolve(false), timeoutMs)
+      timer.unref?.()
+      loops.waiters.push(() => {
+        clearTimeout(timer)
+        resolve(true)
+      })
+    })
+  }
+
+  /** What runtimeReleaseBlocker reads from the session. */
+  private runtimeReleaseState(managed: ManagedSession, now: number): RuntimeReleaseState {
+    let runningBackgroundTasks = 0
+    for (const task of managed.backgroundTaskRegistry.values()) {
+      if (task.status === 'running') runningBackgroundTasks++
+    }
+    return {
+      hasAgent: managed.agent != null,
+      isProcessing: managed.isProcessing,
+      turnLoopRunning: this.hasTurnLoop(managed.agent),
+      isAsyncOperationOngoing: !!managed.isAsyncOperationOngoing,
+      pendingActivationResend: managed.pendingActivationResend !== undefined,
+      autoRetryPending: !!managed.autoRetryTimer,
+      authRetryInProgress: !!managed.authRetryInProgress,
+      queuedMessages: managed.messageQueue.length,
+      pendingQueueReplays: managed.pendingQueueReplays ?? 0,
+      pendingHandoffSummary: !!managed.pendingHandoffSummary,
+      sendInFlight: this.admissionTails.has(managed.id),
+      runtimeRefreshInFlight: this.agentRefreshLocks.has(managed.id),
+      runningBackgroundTasks,
+      archived: !!managed.isArchived,
+      attended: isAttendedSession(managed),
+      viewed: this.isSessionBeingViewed(managed.id, managed.workspace.id),
+      lastActivityAt: managed.lastRuntimeActivityAt ?? now,
+      now,
+    }
   }
 
   /**
@@ -4464,6 +4608,13 @@ export class SessionManager implements ISessionManager {
         },
         },
       }) as AgentInstance
+
+      // A replaced agent's in-memory state ("Always Allow" answers, seen sources) still holds.
+      if (managed.agentCarryOver) {
+        managed.agent.restoreCarryOverState?.(managed.agentCarryOver)
+        managed.agentCarryOver = undefined
+      }
+      managed.lastRuntimeActivityAt = Date.now()
 
       sessionLog.info(`Created ${provider} agent for session ${managed.id} (model: ${backendContext.resolvedModel})${managed.sdkSessionId ? ' (resuming)' : ''}`)
 
@@ -5381,60 +5532,11 @@ export class SessionManager implements ISessionManager {
             llmConnection: session.llmConnection,
             model: session.model,
             isActive: session.agent != null,
+            ...(session.isArchived ? { archived: true } : {}),
             task: this.taskInfoForSession(session),
           }
         },
-        listSessionsFn: (options) => {
-          const DEFAULT_LIMIT = 20
-          const MAX_LIMIT = 100
-          const limit = Math.min(options?.limit ?? DEFAULT_LIMIT, MAX_LIMIT)
-          const offset = options?.offset ?? 0
-
-          let sessions = this.getSessions(managed.workspace.id)
-
-          // Filter
-          if (options?.status) {
-            sessions = sessions.filter(s => s.sessionStatus === options.status)
-          }
-          if (options?.label) {
-            // By label id: valued entries (`priority::3`) carry the id before the separator
-            sessions = sessions.filter(s => s.labels?.some(entry => entry === options.label || extractLabelId(entry) === options.label))
-          }
-          if (options?.search) {
-            const needle = options.search.toLowerCase()
-            sessions = sessions.filter(s => s.name?.toLowerCase().includes(needle))
-          }
-
-          // Sort
-          const sortBy = options?.sortBy ?? 'recent'
-          if (sortBy === 'recent') {
-            sessions.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
-          } else if (sortBy === 'name') {
-            sessions.sort((a, b) => (a.name ?? '').localeCompare(b.name ?? ''))
-          } else if (sortBy === 'status') {
-            sessions.sort((a, b) => (a.sessionStatus ?? '').localeCompare(b.sessionStatus ?? ''))
-          }
-
-          const total = sessions.length
-
-          // Paginate
-          const page = sessions.slice(offset, offset + limit)
-
-          return {
-            total,
-            returned: page.length,
-            sessions: page.map(s => ({
-              id: s.id,
-              name: s.name ?? s.id,
-              labels: s.labels ?? [],
-              status: s.sessionStatus ?? 'todo',
-              createdAt: s.createdAt ?? 0,
-              projectId: s.projectId,
-              parentSessionId: s.parentSessionId,
-              taskSlug: s.taskSlug,
-            })),
-          }
-        },
+        listSessionsFn: (options) => listSessionsPage(this.getSessions(managed.workspace.id), options),
         listBackgroundTasksFn: (sessionId?: string) => {
           const targetId = sessionId ?? managed.id
           const now = Date.now()
@@ -5671,18 +5773,20 @@ export class SessionManager implements ISessionManager {
   }
 
   /**
-   * Archive a session. ORCHA §session-nesting: cascades to every descendant
-   * (via parentSessionId, same workspace, cycle-safe) that isn't archived yet,
-   * tagging it `archivedByCascadeFrom = sessionId` so `unarchiveSession` can
-   * restore exactly those. Like a direct archive, this never aborts running
+   * Archive a session and release its idle runtime at once (its running background work keeps the
+   * runtime until it ends). Archiving an archived session changes nothing: no write, no event.
+   * ORCHA §session-nesting: cascades to every descendant (via parentSessionId, same workspace,
+   * cycle-safe) that isn't archived yet, tagging it `archivedByCascadeFrom = sessionId` so
+   * `unarchiveSession` can restore exactly those. Like a direct archive, this never aborts running
    * work — a processing descendant is archived but keeps running.
    */
   async archiveSession(sessionId: string): Promise<void> {
     const managed = this.sessions.get(sessionId)
     if (!managed) {
       sessionLog.warn(`archiveSession: unknown session ${sessionId} — no-op`)
+      return
     }
-    if (managed) {
+    if (!managed.isArchived) {
       managed.isArchived = true
       managed.archivedAt = Date.now()
       // An explicit archive supersedes any earlier cascade marker.
@@ -5703,50 +5807,52 @@ export class SessionManager implements ISessionManager {
         this.persistSession(child)
         await this.flushSession(child.id)
         this.sendEvent({ type: 'session_archived', sessionId: child.id }, child.workspace.id)
+        if (child.agent) void this.releaseIdleRuntime(child, 'archived')
       }
       if (cascadeIds.length > 0) {
         sessionLog.info(`archiveSession: cascaded archive from ${sessionId} to ${cascadeIds.length} descendant(s)`)
       }
       this.emitUnreadSummaryChanged()
     }
+    if (managed.agent) void this.releaseIdleRuntime(managed, 'archived')
   }
 
   /**
-   * Unarchive a session. ORCHA §session-nesting: also restores descendants that
-   * were archived by cascade from THIS session (`archivedByCascadeFrom ===
-   * sessionId`); manually archived descendants stay archived.
+   * Unarchive a session. Unarchiving a session that isn't archived changes nothing.
+   * ORCHA §session-nesting: also restores descendants that were archived by cascade from THIS
+   * session (`archivedByCascadeFrom === sessionId`); manually archived descendants stay archived.
    */
   async unarchiveSession(sessionId: string): Promise<void> {
     const managed = this.sessions.get(sessionId)
     if (!managed) {
       sessionLog.warn(`unarchiveSession: unknown session ${sessionId} — no-op`)
+      return
     }
-    if (managed) {
-      managed.isArchived = false
-      managed.archivedAt = undefined
-      managed.archivedByCascadeFrom = undefined
-      // Persist in-memory state directly to avoid race with pending queue writes
-      this.persistSession(managed)
-      await this.flushSession(managed.id)
-      // Notify all windows for this workspace
-      this.sendEvent({ type: 'session_unarchived', sessionId }, managed.workspace.id)
+    if (!managed.isArchived) return
+    managed.isArchived = false
+    managed.archivedAt = undefined
+    managed.archivedByCascadeFrom = undefined
+    // Persist in-memory state directly to avoid race with pending queue writes
+    this.persistSession(managed)
+    await this.flushSession(managed.id)
+    // Notify all windows for this workspace
+    this.sendEvent({ type: 'session_unarchived', sessionId }, managed.workspace.id)
 
-      const restoreIds = planUnarchiveCascade(sessionId, this.cascadeNodesForWorkspace(managed.workspace.id))
-      for (const childId of restoreIds) {
-        const child = this.sessions.get(childId)
-        if (!child) continue
-        child.isArchived = false
-        child.archivedAt = undefined
-        child.archivedByCascadeFrom = undefined
-        this.persistSession(child)
-        await this.flushSession(child.id)
-        this.sendEvent({ type: 'session_unarchived', sessionId: child.id }, child.workspace.id)
-      }
-      if (restoreIds.length > 0) {
-        sessionLog.info(`unarchiveSession: restored ${restoreIds.length} cascade-archived descendant(s) of ${sessionId}`)
-      }
-      this.emitUnreadSummaryChanged()
+    const restoreIds = planUnarchiveCascade(sessionId, this.cascadeNodesForWorkspace(managed.workspace.id))
+    for (const childId of restoreIds) {
+      const child = this.sessions.get(childId)
+      if (!child) continue
+      child.isArchived = false
+      child.archivedAt = undefined
+      child.archivedByCascadeFrom = undefined
+      this.persistSession(child)
+      await this.flushSession(child.id)
+      this.sendEvent({ type: 'session_unarchived', sessionId: child.id }, child.workspace.id)
     }
+    if (restoreIds.length > 0) {
+      sessionLog.info(`unarchiveSession: restored ${restoreIds.length} cascade-archived descendant(s) of ${sessionId}`)
+    }
+    this.emitUnreadSummaryChanged()
   }
 
   /** ORCHA §session-nesting: hierarchy snapshot for archive-cascade planning (one workspace). */
@@ -7558,6 +7664,8 @@ export class SessionManager implements ISessionManager {
     const sendSpan = perf.span('session.sendMessage', { sessionId })
 
     const workspaceRootPath = managed.workspace.rootPath
+    // The agent whose chat() this turn iterates, from the call on (beginTurnLoop/endTurnLoop)
+    let turnLoopAgent: AgentInstance | undefined
 
     try {
       // A failure here (a backend that can't start, a source build) ends the turn like any turn
@@ -7641,6 +7749,8 @@ export class SessionManager implements ISessionManager {
       }
 
       sendSpan.mark('chat.starting')
+      turnLoopAgent = agent
+      this.beginTurnLoop(agent)
       const chatIterator = agent.chat(message, modelInputAttachments.attachments, Object.keys(chatOptions).length > 0 ? chatOptions : undefined)
       sessionLog.info('Got chat iterator, starting iteration...')
 
@@ -7855,6 +7965,7 @@ export class SessionManager implements ISessionManager {
         sendSpan.end()
         this.onProcessingStopped(sessionId, 'interrupted')
       }
+      if (turnLoopAgent) this.endTurnLoop(turnLoopAgent)
     }
   }
 
@@ -8312,10 +8423,22 @@ export class SessionManager implements ISessionManager {
         sessionLog.info(`[auth-retry] Resetting summarization client for session ${sessionId}`)
         resetSummarizationClient()
 
-        // 2. Destroy the agent — the new agent's postInit() will refresh auth
-        sessionLog.info(`[auth-retry] Destroying agent for session ${sessionId}`)
-        this.recoverPendingSteers(managed)
-        managed.agent = null
+        // 2. Dispose the agent: the retry's new agent refreshes auth in postInit(). Dropping only the
+        //    reference leaked its CLI, MCP pool and pool server (getOrCreateAgent builds a new pool).
+        //    Not while the failed turn's loop still drains it (see agentTurnLoops); if that loop
+        //    hangs, the agent is only dropped, as before, because a late destroy() would clear
+        //    session-keyed state (tool callbacks, permission mode) that the new agent owns by then.
+        const failedAgent = managed.agent
+        if (failedAgent && await this.whenTurnLoopsEnd(failedAgent, AUTH_RETRY_TURN_DRAIN_MS)) {
+          if (managed.agent === failedAgent) {
+            sessionLog.info(`[auth-retry] Disposing agent for session ${sessionId}`)
+            await this.disposeManagedAgentRuntime(managed, 'auth retry')
+          }
+        } else if (failedAgent) {
+          sessionLog.warn(`[auth-retry] The failed turn of session ${sessionId} did not end; dropping its agent without disposing it`)
+          this.recoverPendingSteers(managed)
+          managed.agent = null
+        }
 
         // 3. Retry the message
         const retryMessage = managed.lastSentMessage
@@ -9968,6 +10091,7 @@ export class SessionManager implements ISessionManager {
     const sessionId = managed.id
     const workspaceId = managed.workspace.id
     this.notifySessionActivity(sessionId)
+    managed.lastRuntimeActivityAt = Date.now()
 
     switch (event.type) {
       case 'text_delta':
@@ -11597,6 +11721,11 @@ export class SessionManager implements ISessionManager {
    */
   cleanup(): void {
     sessionLog.info('Cleaning up resources...')
+
+    if (this.runtimeReleaseTimer) {
+      clearInterval(this.runtimeReleaseTimer)
+      this.runtimeReleaseTimer = null
+    }
 
     // Stop all ConfigWatchers (file system watchers)
     for (const [path, watcher] of this.configWatchers) {
