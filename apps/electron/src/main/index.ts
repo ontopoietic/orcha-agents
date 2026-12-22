@@ -79,6 +79,8 @@ import type { PlatformServices } from '../runtime/platform'
 import { createElectronPlatform } from './platform'
 import type { HandlerDeps } from './handlers/handler-deps'
 import { bootstrapServer, releaseServerLock } from '@craft-agent/server-core/bootstrap'
+import { removeServerRuntime, writeServerRuntime } from '@craft-agent/shared/config'
+import { ServerStart, saveServerSettings, writeServerModeLog } from './server-mode'
 import { createMessagingBootstrap, type MessagingBootstrapHandle } from '@craft-agent/messaging-gateway'
 import { getCredentialManager } from '@craft-agent/shared/credentials'
 import { initModelRefreshService, getModelRefreshService, setFetcherPlatform } from '@craft-agent/server-core/model-fetchers'
@@ -652,23 +654,26 @@ app.whenReady().then(async () => {
       const resolveClientId = (wcId: number) => clientMap.get(wcId)
 
       // Read embedded server config (Server settings page)
-      const { getServerConfig } = await import('@craft-agent/shared/config')
+      const { getServerConfig, isLoopbackHost, isValidServerToken, resolveServerBinding, serverNeedsRestart } = await import('@craft-agent/shared/config')
       const embeddedServerConfig = getServerConfig()
       const serverModeEnabled = embeddedServerConfig.enabled && !isClientOnly
 
       // Derive host/port/token from server config (or env overrides)
-      const serverToken = serverModeEnabled && embeddedServerConfig.token
-        ? embeddedServerConfig.token
+      const serverToken = serverModeEnabled
+        ? (embeddedServerConfig.token || (isHeadless ? randomUUID() : ''))
         : randomUUID()
-      const rpcHost = process.env.CRAFT_RPC_HOST
-        ?? (serverModeEnabled ? '0.0.0.0' : '127.0.0.1')
+      const binding = resolveServerBinding(
+        { ...embeddedServerConfig, enabled: serverModeEnabled },
+        process.env.CRAFT_RPC_HOST,
+      )
+      const rpcHost = binding.host
       const rpcPort = process.env.CRAFT_RPC_PORT
         ? parseInt(process.env.CRAFT_RPC_PORT, 10)
         : (serverModeEnabled ? embeddedServerConfig.port : 0)
 
       // Load TLS certificates if configured
       let tls: import('@craft-agent/server-core/transport').WsRpcTlsOptions | undefined
-      if (serverModeEnabled && embeddedServerConfig.tlsCertPath && embeddedServerConfig.tlsKeyPath) {
+      if (binding.tls && embeddedServerConfig.tlsCertPath && embeddedServerConfig.tlsKeyPath) {
         try {
           tls = {
             cert: readFileSync(embeddedServerConfig.tlsCertPath),
@@ -684,12 +689,26 @@ app.whenReady().then(async () => {
         mainLog.info(`[server-mode] Enabled — binding ${rpcHost}:${rpcPort}${tls ? ' (TLS)' : ''}`)
       }
 
+      // A port in use or a bad token must not keep the app from opening (ORCHA §18). Headless
+      // has no window to open and its clients expect the configured address, so it fails instead.
+      const serverStart = new ServerStart(
+        { host: rpcHost, port: rpcPort, token: serverToken, tls },
+        isHeadless || isValidServerToken(serverToken),
+        ({ reason, mode }) => logServerMode(
+          'warn',
+          `${reason}: can't use ${rpcHost}:${rpcPort} as configured, ` +
+          (mode === 'loopback' ? 'using a free local port' : 'running for this app only on a free local port'),
+        ),
+      )
+      const firstTarget = isHeadless ? serverStart.requested : await serverStart.firstTarget()
+
       // Bootstrap the WS RPC server via shared bootstrap function.
       const instance = await bootstrapServer<SessionManager, HandlerDeps>({
-        serverToken,
-        rpcHost,
-        rpcPort,
-        tls,
+        serverToken: firstTarget.token,
+        rpcHost: firstTarget.host,
+        rpcPort: firstTarget.port,
+        tls: firstTarget.tls,
+        listenFallback: (error) => isHeadless ? null : serverStart.next((error as NodeJS.ErrnoException)?.code),
         bundledAssetsRoot: __dirname,
         serverId: 'local',
         serverVersion: app.getVersion(),
@@ -796,7 +815,12 @@ app.whenReady().then(async () => {
           }
           cleanupRpcClientResources(clientId)
         },
+      }).catch((error: unknown) => {
+        quitAfterServerFailure(error, { showDialog: !isHeadless, serverMode: serverModeEnabled })
+        return null
       })
+
+      if (!instance) return
 
       // Capture module-level references for before-quit cleanup and deep-link handlers
       sessionManager = instance.sessionManager
@@ -1078,12 +1102,34 @@ app.whenReady().then(async () => {
       })
 
       // Server config RPC handlers (LOCAL_ONLY — Electron-specific)
-      const runningServerState = {
+      const requestedServerState = {
         host: rpcHost,
-        port: instance.port,
+        port: rpcPort,
         tls: !!tls,
         token: serverToken,
         enabled: serverModeEnabled,
+      }
+      const serverFallback = serverModeEnabled ? serverStart.fallback : null
+      if (serverModeEnabled) {
+        logServerMode('info', `Listening on ${instance.protocol}://${instance.host}:${instance.port}`)
+      }
+
+      // Tell local programs where the server really listens
+      try {
+        if (serverModeEnabled) {
+          writeServerRuntime({
+            host: instance.host,
+            port: instance.port,
+            pid: process.pid,
+            startedAt: Date.now(),
+            fallback: serverFallback?.reason ?? null,
+          })
+          process.on('exit', () => removeOwnServerRuntime())
+        } else {
+          removeServerRuntime()
+        }
+      } catch (error) {
+        mainLog.warn('[server-mode] Could not update server-runtime.json:', error)
       }
 
       instance.wsServer.handle(RPC_CHANNELS.settings.GET_SERVER_CONFIG, async () => {
@@ -1092,29 +1138,15 @@ app.whenReady().then(async () => {
       })
 
       instance.wsServer.handle(RPC_CHANNELS.settings.SET_SERVER_CONFIG, async (_ctx: unknown, config: unknown) => {
-        const { setServerConfig: setConfig } = await import('@craft-agent/shared/config')
-        const cfg = config as import('@craft-agent/shared/config/server-config').ServerConfig
-        // Validate port range
-        if (cfg.port < 1024 || cfg.port > 65535) {
-          throw new Error(`Port must be between 1024 and 65535, got ${cfg.port}`)
-        }
-        // Validate cert/key files exist if provided
-        if (cfg.tlsCertPath && !existsSync(cfg.tlsCertPath)) {
-          throw new Error(`Certificate file not found: ${cfg.tlsCertPath}`)
-        }
-        if (cfg.tlsKeyPath && !existsSync(cfg.tlsKeyPath)) {
-          throw new Error(`Private key file not found: ${cfg.tlsKeyPath}`)
-        }
-        setConfig(cfg)
+        saveServerSettings(config as import('@craft-agent/shared/config/server-config').ServerConfig)
       })
 
       instance.wsServer.handle(RPC_CHANNELS.settings.GET_SERVER_STATUS, async () => {
         const { getServerConfig: getConfig } = await import('@craft-agent/shared/config')
         const saved = getConfig()
-        const protocol = runningServerState.tls ? 'wss' : 'ws'
 
         // Determine display host (LAN IP if bound to 0.0.0.0)
-        let displayHost = runningServerState.host
+        let displayHost = instance.host
         if (displayHost === '0.0.0.0' || displayHost === '::') {
           const os = await import('os')
           const nets = os.networkInterfaces()
@@ -1129,25 +1161,20 @@ app.whenReady().then(async () => {
           }
         }
 
-        // Only compare port/tls/token when at least one side has server mode enabled.
-        // When both are disabled, the running port is random — comparing it to the
-        // saved default (9100) would always produce a false "restart required" banner.
-        const needsRestart = saved.enabled !== runningServerState.enabled
-          || ((saved.enabled || runningServerState.enabled) && (
-            saved.port !== runningServerState.port
-            || (!!saved.tlsCertPath) !== runningServerState.tls
-            || (saved.token ?? '') !== runningServerState.token
-          ))
+        const needsRestart = serverNeedsRestart(saved, requestedServerState, process.env.CRAFT_RPC_HOST)
 
         return {
           running: true,
-          host: runningServerState.host,
-          port: runningServerState.port,
-          tls: runningServerState.tls,
-          url: `${protocol}://${displayHost}:${runningServerState.port}`,
-          token: runningServerState.token,
+          host: instance.host,
+          port: instance.port,
+          tls: instance.protocol === 'wss',
+          url: `${instance.protocol}://${displayHost}:${instance.port}`,
+          token: instance.token,
           needsRestart,
           insecureWarning: isInsecureBind,
+          fallback: serverFallback?.reason ?? null,
+          acceptsClients: serverModeEnabled && serverFallback?.mode !== 'internal',
+          requestedPort: rpcPort,
         }
       })
 
@@ -1155,7 +1182,7 @@ app.whenReady().then(async () => {
       // Mirrors the hard guard in packages/server/src/index.ts but warns instead of blocking,
       // since the user explicitly enabled server mode via UI (may be on a trusted LAN).
       const isInsecureBind = serverModeEnabled && !tls
-        && !['127.0.0.1', 'localhost', '::1'].includes(rpcHost)
+        && !isLoopbackHost(instance.host)
       if (isInsecureBind) {
         mainLog.warn(
           '[server-mode] WARNING: Listening on a network address without TLS. ' +
@@ -1338,6 +1365,38 @@ app.on('window-all-closed', () => {
   }
 })
 
+function logServerMode(level: 'info' | 'warn' | 'error', message: string): void {
+  mainLog[level](`[server-mode] ${message}`)
+  writeServerModeLog(level, message)
+}
+
+/** Remove server-runtime.json on the way out, unless a newer launch already wrote its own. */
+function removeOwnServerRuntime(): void {
+  try {
+    removeServerRuntime({ onlyPid: process.pid })
+  } catch {
+    // Best effort: readers recognize a stale file by its pid
+  }
+}
+
+/**
+ * The embedded server is what the windows talk to: without it, say so and quit
+ * instead of running on without a window (ORCHA §18).
+ */
+function quitAfterServerFailure(error: unknown, options: { showDialog: boolean; serverMode: boolean }): void {
+  const reason = error instanceof Error ? error.message : String(error)
+  logServerMode('error', `The embedded server could not start, quitting: ${reason}`)
+  if (options.showDialog) {
+    dialog.showErrorBox(
+      i18n.t('dialog.serverStartFailed.title'),
+      options.serverMode
+        ? i18n.t('dialog.serverStartFailed.serverModeMessage', { reason, file: join(CONFIG_DIR, 'config.json') })
+        : i18n.t('dialog.serverStartFailed.message', { reason }),
+    )
+  }
+  app.exit(1)
+}
+
 // Track if we're in the process of quitting (to avoid re-entry)
 let isQuitting = false
 
@@ -1418,6 +1477,7 @@ async function performQuitCleanup(): Promise<void> {
 
   // Release the server lock file so the next launch doesn't see a stale PID.
   releaseServerLock()
+  removeOwnServerRuntime()
 }
 
 // Save window state and clean up resources before quitting

@@ -3205,7 +3205,7 @@ export function ensureToolIcons(): void {
 // Server Mode Configuration
 // ============================================
 
-import { DEFAULT_SERVER_CONFIG, type ServerConfig } from './server-config.ts';
+import { DEFAULT_SERVER_CONFIG, normalizeServerConfig, type ServerConfig } from './server-config.ts';
 import { randomUUID } from 'crypto';
 
 /**
@@ -3214,22 +3214,26 @@ import { randomUUID } from 'crypto';
  */
 export function getServerConfig(): ServerConfig {
   const config = loadStoredConfig();
-  return config?.serverConfig ?? { ...DEFAULT_SERVER_CONFIG };
+  return config?.serverConfig ? normalizeServerConfig(config.serverConfig) : { ...DEFAULT_SERVER_CONFIG };
 }
 
 /**
  * Persist server configuration.
- * Auto-generates a stable auth token on first enable if none exists.
+ * Auto-generates a stable auth token on first enable if none exists. A save
+ * without a token keeps the stored one, so clients that read it stay connected.
  */
 export function setServerConfig(serverConfig: ServerConfig): void {
   const config = loadStoredConfig();
   if (!config) return;
 
-  // Generate a stable token when first enabled (or if token is missing)
-  if (serverConfig.enabled && !serverConfig.token) {
-    serverConfig.token = randomUUID();
+  const next = normalizeServerConfig(serverConfig);
+  next.token = next.token || config.serverConfig?.token;
+
+  // Generate a stable token when first enabled
+  if (next.enabled && !next.token) {
+    next.token = randomUUID();
   }
 
-  config.serverConfig = serverConfig;
+  config.serverConfig = next;
   saveConfig(config);
 }

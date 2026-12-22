@@ -15,3 +15,12 @@ export {
   createConfigWatcher,
   type ConfigWatcherCallbacks,
 } from './watcher.ts';
+export {
+  assertServerConfigSavable,
+  decideServerFallback,
+  isLoopbackHost,
+  isValidServerToken,
+  resolveServerBinding,
+  serverNeedsRestart,
+} from './server-config.ts';
+export { removeServerRuntime, writeServerRuntime } from './server-runtime.ts';

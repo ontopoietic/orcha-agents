@@ -439,6 +439,8 @@ export interface ElectronAPI {
 
   /** Native material behind this window (macOS vibrancy, Windows 11 22H2+ Mica); null when the window is opaque. */
   getWindowVibrancy(): WindowVibrancy | null
+  /** Whether Settings → Server applies: this app runs its own embedded server and the page isn't turned off. */
+  isServerSettingsAvailable(): boolean
 
   // Shell operations
   openUrl(url: string): Promise<void>

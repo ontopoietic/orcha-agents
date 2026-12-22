@@ -17,6 +17,13 @@ interface ModelRefreshServiceLike {
   stopAll?(): void
 }
 
+export interface ListenTarget {
+  host: string
+  port: number
+  token: string
+  tls?: WsRpcTlsOptions
+}
+
 export interface ServerBootstrapOptions<TSessionManager, THandlerDeps> {
   serverToken?: string
   rpcHost?: string
@@ -48,6 +55,11 @@ export interface ServerBootstrapOptions<TSessionManager, THandlerDeps> {
   serverVersion?: string
   /** TLS configuration. When provided, the server listens on wss:// instead of ws://. */
   tls?: WsRpcTlsOptions
+  /**
+   * ORCHA §18: where to listen instead when listening fails, or null to give up.
+   * Asked once; an error from the second attempt is thrown.
+   */
+  listenFallback?: (error: unknown) => ListenTarget | null
   /** Cookie-based session validator for web UI auth on WebSocket upgrade. */
   validateSessionCookie?: (cookieHeader: string | null) => Promise<boolean>
   /**
@@ -368,15 +380,15 @@ export async function bootstrapServer<TSessionManager, THandlerDeps>(
   }
   const rpcPort = Math.trunc(rpcPortRaw)
 
-  const wsServer = new WsRpcServer({
-    host: rpcHost,
-    port: rpcPort,
+  const createWsServer = (target: ListenTarget) => new WsRpcServer({
+    host: target.host,
+    port: target.port,
     requireAuth: true,
-    validateToken: async (t) => t === serverToken,
+    validateToken: async (t) => t === target.token,
     validateSessionCookie: options.validateSessionCookie,
     serverId: options.serverId ?? 'headless',
     serverVersion: options.serverVersion,
-    tls: options.tls,
+    tls: target.tls,
     httpHandler: options.httpHandler,
     onClientConnected: options.onClientConnected,
     onClientDisconnected: (clientId) => {
@@ -394,7 +406,18 @@ export async function bootstrapServer<TSessionManager, THandlerDeps>(
     },
   })
 
-  await wsServer.listen()
+  let target: ListenTarget = { host: rpcHost, port: rpcPort, token: serverToken, tls: options.tls }
+  let wsServer = createWsServer(target)
+  try {
+    await wsServer.listen()
+  } catch (error) {
+    wsServer.close()
+    const fallback = options.listenFallback?.(error)
+    if (!fallback) throw error
+    target = fallback
+    wsServer = createWsServer(target)
+    await wsServer.listen()
+  }
 
   options.bindRpcServer?.(sessionManager, wsServer)
 
@@ -421,7 +444,7 @@ export async function bootstrapServer<TSessionManager, THandlerDeps>(
 
   modelRefreshService.startAll()
 
-  platform.logger.info(`Craft Agent server listening on ${wsServer.protocol}://${rpcHost}:${wsServer.port}`)
+  platform.logger.info(`Craft Agent server listening on ${wsServer.protocol}://${target.host}:${wsServer.port}`)
 
   let stopped = false
   const stop = async (): Promise<void> => {
@@ -475,10 +498,10 @@ export async function bootstrapServer<TSessionManager, THandlerDeps>(
     sessionManager,
     wsServer,
     oauthFlowStore,
-    host: rpcHost,
+    host: target.host,
     port: wsServer.port,
     protocol: wsServer.protocol,
-    token: serverToken,
+    token: target.token,
     serverHandlerContext,
     stop,
   }

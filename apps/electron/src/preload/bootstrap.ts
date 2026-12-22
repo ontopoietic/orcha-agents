@@ -35,6 +35,7 @@ import {
 } from '../transport/source-oauth'
 import { createCallbackServer } from '@craft-agent/shared/auth/callback-server'
 import { CHATGPT_OAUTH_CONFIG } from '@craft-agent/shared/auth/chatgpt-oauth-config'
+import { isEmbeddedServerEnabled } from '@craft-agent/shared/feature-flags'
 import {
   CLIENT_OPEN_EXTERNAL,
   CLIENT_OPEN_PATH,
@@ -528,6 +529,10 @@ const WINDOW_VIBRANCY_ARG = '--craft-window-vibrancy='
   const value = process.argv.find(arg => arg.startsWith(WINDOW_VIBRANCY_ARG))?.slice(WINDOW_VIBRANCY_ARG.length)
   return value === 'under-window' || value === 'mica' ? value : null
 }
+
+// Server settings page: only this app's own embedded server can be configured there, so not in
+// client-only mode. Read synchronously, the settings menu is built when the renderer loads.
+;(api as ElectronAPI).isServerSettingsAvailable = () => !isClientOnly && isEmbeddedServerEnabled()
 
 // i18n: sync language changes to main process (for native menus/dialogs)
 ;(api as ElectronAPI).changeLanguage = (lang: string) => ipcRenderer.invoke('i18n:changeLanguage', lang)
