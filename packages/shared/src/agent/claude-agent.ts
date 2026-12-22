@@ -1423,7 +1423,7 @@ export class ClaudeAgent extends BaseAgent {
         !bare &&
         isStreamingModeEnabled() &&
         streamingTailCoversHistory(sessionId, this.workspaceRootPath);
-      if (isStreamingModeEnabled() && !streamingReplacementActive && !_isRetry) {
+      if (isStreamingModeEnabled() && !streamingReplacementActive && !_isRetry && !bare) {
         debug('[ClaudeAgent] Streaming mode on but tail does not cover watermark — falling back to SDK resume this turn (observer behind or no observations yet)');
       }
 
