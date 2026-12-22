@@ -99,9 +99,10 @@ describe('getModelShortName', () => {
 });
 
 describe('Opus registry', () => {
-  it('lists Opus 5.5 first, then Opus 5, 4.8, 4.7 and 4.6', () => {
+  // ORCHA: Opus 5.6 follows 5.5, which stays first and so the default for new connections
+  it('lists Opus 5.5 first, then Opus 5.6, 5, 4.8, 4.7 and 4.6', () => {
     const opusIds = ANTHROPIC_MODELS.map(m => m.id).filter(id => id.startsWith('claude-opus-'));
-    expect(opusIds).toEqual(['claude-opus-5-5', 'claude-opus-5', 'claude-opus-4-8', 'claude-opus-4-7', 'claude-opus-4-6']);
+    expect(opusIds).toEqual(['claude-opus-5-5', 'claude-opus-5-6', 'claude-opus-5', 'claude-opus-4-8', 'claude-opus-4-7', 'claude-opus-4-6']);
   });
 
   it('resolves "Opus" shortName to 5.5 (the default for new connections)', () => {
