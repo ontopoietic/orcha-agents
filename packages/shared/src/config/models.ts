@@ -181,6 +181,20 @@ export const MODEL_REGISTRY: ModelDefinition[] = [
     thinkingAlwaysOn: true,
   },
   {
+    // ORCHA (2026-12-21): Claude connections list it from Anthropic's live model list. Without
+    // this entry the app didn't know its window, sent no [1m] suffix, and the API fell back to
+    // 200k — long sessions compacted. 1M verified with a 438k-token request. Listed after 5.5 so
+    // new connections keep 5.5 as their default.
+    id: 'claude-opus-5-6',
+    name: 'Opus 5.6',
+    shortName: 'Opus',
+    description: 'Most capable for complex work',
+    descriptionKey: 'model.opusDesc',
+    provider: 'anthropic',
+    contextWindow: 1_000_000,
+    thinkingAlwaysOn: true,
+  },
+  {
     id: 'claude-opus-5',
     name: 'Opus 5',
     shortName: 'Opus',
@@ -233,6 +247,17 @@ export const MODEL_REGISTRY: ModelDefinition[] = [
     provider: 'anthropic',
     contextWindow: 1_000_000,
     // The 5.5 family is adaptive-only (Pi catalog: no `off` level, forced adaptive).
+    thinkingAlwaysOn: true,
+  },
+  {
+    // ORCHA (2026-12-21): see claude-opus-5-6. Window as Sonnet 5.5 (not measured separately).
+    id: 'claude-sonnet-5-6',
+    name: 'Sonnet 5.6',
+    shortName: 'Sonnet',
+    description: 'Best combination of speed and intelligence',
+    descriptionKey: 'model.sonnetDesc',
+    provider: 'anthropic',
+    contextWindow: 1_000_000,
     thinkingAlwaysOn: true,
   },
   {
@@ -479,7 +504,8 @@ export function isAdaptiveThinkingAlwaysOnModel(modelId: string): boolean {
   const known = getModelById(bare)
     ?? MODEL_REGISTRY.find(m => m.thinkingAlwaysOn && bare.endsWith(`.${m.id}`));
   if (known?.thinkingAlwaysOn !== undefined) return known.thinkingAlwaysOn;
-  return /claude-(fable|mythos)|claude-(opus|sonnet|haiku)-5-5\b/i.test(modelId);
+  // ORCHA: 5.5 and later 5.x releases (5.6, …) until the registry lists them
+  return /claude-(fable|mythos)|claude-(opus|sonnet|haiku)-5-[5-9]\b/i.test(modelId);
 }
 
 
